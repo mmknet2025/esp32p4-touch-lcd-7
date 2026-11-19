@@ -21,6 +21,29 @@
 | `scripts/env.sh` | 加载 ESP-IDF 环境（`source` 用） |
 | `scripts/install-idf.sh` | ESP-IDF v5.5.5 安装脚本（已执行过，重装可复用） |
 | `scripts/build-starter.sh` | 清空 sdkconfig 并编译 lvgl-starter，输出日志到 `~/workspace/` |
+| `.vscode/settings.json` | `firmware/lvgl-starter/` 内：编译数据库 + 串口烧录参数 |
+
+## VS Code 环境（可选，已配好）
+
+| 项 | 状态 |
+| --- | --- |
+| VS Code | 1.147.0（微软官方 deb，`/usr/bin/code`） |
+| 扩展 | `espressif.esp-idf-extension` 2.3.0 + `ms-vscode.cpptools` 1.35.6 |
+| IDF 复用 | `~/.espressif/tools/eim_idf.json`（手写，指向 CLI 装的 `~/esp/esp-idf`，未重复下载） |
+| 实测状态栏 | `ESP-IDF v5.5.5` ✅（不是 InvalidSetup） |
+
+打开方式：
+
+```sh
+code ~/workspace/esp32p4-touch-lcd-7/firmware/lvgl-starter
+```
+
+GUI 里可用：状态栏 `ESP-IDF` 图标（构建/烧录/监视）、`F1` → `ESP-IDF: Doctor Command`（诊断）、
+`sdkconfig` 图形编辑器、断点调试（OpenOCD）。
+
+> 已关闭 VS Code 的 workspace trust 询问（`security.workspace.trust.enabled=false`），
+> 否则扩展在 Restricted Mode 下不激活。代价：以后打开陌生仓库不再提示。
+> 恢复：删掉该设置项即可。
 
 ## 当前状态（2026-11-19）
 
