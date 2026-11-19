@@ -1,0 +1,15 @@
+# 官方参考仓库（只读镜像，不纳入版本管理）
+/upstream/
+
+# ESP-IDF 生成物
+build/
+build-*/
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+
+# 本地工具/日志
+*.log
+.vscode/
+__pycache__/
