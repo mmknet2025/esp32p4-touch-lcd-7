@@ -24,6 +24,9 @@
 | `scripts/patch-ili9881c.sh` | 修复托管组件的 i2c1 总线泄漏（幂等，组件重下载后自动重打） |
 | `firmware/colorbar/` | 07 色条示例：纯 esp_lcd、不碰触摸，用于隔离显示层问题 |
 | `docs/known-issues.md` | 已知问题与修复记录（黑屏根因 / 背光警告 / 串口权限） |
+| `docs/xiaozhi-firmware.md` | 小智固件：IDF 6.1 并存、板型选择、编译刷机配网全流程 |
+| `scripts/env61.sh` | 加载 ESP-IDF 6.1 环境（与 v5.5.5 并存） |
+| `scripts/build-xiaozhi.sh` | 编译小智固件（自动注入 7 寸板型） |
 | `.vscode/settings.json` | `firmware/lvgl-starter/` 内：编译数据库 + 串口烧录参数 |
 
 ## VS Code 环境（可选，已配好）
