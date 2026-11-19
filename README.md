@@ -18,16 +18,27 @@
 | `upstream/board-repo/` | 官方仓库镜像 `waveshareteam/ESP32-P4-WIFI6-Touch-LCD-X`（只读参考，git 忽略） |
 | `docs/board.md` | 硬件事实表：规格、驱动、引脚、分区、可信度标注 |
 | `docs/bringup.md` | 首次上板检查清单（含芯片 revision 判定） |
-| `scripts/env.sh` | 一行加载 ESP-IDF 环境 |
+| `scripts/env.sh` | 加载 ESP-IDF 环境（`source` 用） |
+| `scripts/install-idf.sh` | ESP-IDF v5.5.5 安装脚本（已执行过，重装可复用） |
+| `scripts/build-starter.sh` | 清空 sdkconfig 并编译 lvgl-starter，输出日志到 `~/workspace/` |
 
 ## 当前状态（2026-11-19）
 
 | 项 | 状态 |
 | --- | --- |
 | 项目骨架 + 官方仓库镜像 | ✅ 已完成 |
-| ESP-IDF 工具链 | ❌ 未安装（本机无 `idf.py`、无 `~/esp/esp-idf`） |
+| ESP-IDF 工具链 | ✅ **v5.5.5**：`~/esp/esp-idf`（625 MB）+ `~/.espressif` 工具链（2.6 GB） |
+| 宿主侧串口权限 | ✅ 已加 `dialout` 组 + `/etc/udev/rules.d/99-esp32-serial.rules`（屏蔽 ModemManager）；**需重登或新终端生效** |
+| 首次编译验证 | ✅ `lvgl_demo_v9.bin` 1.15 MB，2174 个构建目标全过，托管组件 23 个拉取成功 |
 | 开发板连接 | ❌ 未连接（无 `/dev/ttyACM*`、`/dev/ttyUSB*`，`lsusb` 无 Espressif 设备） |
-| 首次编译 / 烧录验证 | ⏸ 阻断在前两项 |
+| 烧录 + 点屏验证 | ⏸ 等板子插上（流程见 `docs/bringup.md`） |
+
+已确认生效的构建配置（读自 `firmware/lvgl-starter/sdkconfig`）：
+`CONFIG_BSP_LCD_TYPE_720_1280_7_INCH=y`、`CONFIG_ESP32P4_REV_MIN_300=y`（rev3_x）、
+`CONFIG_SPIRAM_SPEED_200M=y`、`CONFIG_ESPTOOLPY_FLASHSIZE="32MB"`。
+
+> 注：esptool 实际下发的烧录参数是 `--flash_mode dio`（sdkconfig 的 choice 为 QIO）。
+> 这是 ESP-IDF 对二级 bootloader 下载模式的既有取值，不影响功能，仅理论上比 QIO 略慢。
 
 ## 上手三步
 
