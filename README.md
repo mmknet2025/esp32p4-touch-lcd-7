@@ -53,8 +53,11 @@ GUI 里可用：状态栏 `ESP-IDF` 图标（构建/烧录/监视）、`F1` → 
 | ESP-IDF 工具链 | ✅ **v5.5.5**：`~/esp/esp-idf`（625 MB）+ `~/.espressif` 工具链（2.6 GB） |
 | 宿主侧串口权限 | ✅ 已加 `dialout` 组 + `/etc/udev/rules.d/99-esp32-serial.rules`（屏蔽 ModemManager）；**需重登或新终端生效** |
 | 首次编译验证 | ✅ `lvgl_demo_v9.bin` 1.15 MB，2174 个构建目标全过，托管组件 23 个拉取成功 |
-| 开发板连接 | ❌ 未连接（无 `/dev/ttyACM*`、`/dev/ttyUSB*`，`lsusb` 无 Espressif 设备） |
-| 烧录 + 点屏验证 | ⏸ 等板子插上（流程见 `docs/bringup.md`） |
+| 开发板连接 | ✅ `/dev/ttyACM0`（CH343P，`1a86:55d3`），ESP32-P4 **rev v3.2**，MAC `e8:f6:0a:ee:9c:be` |
+| 烧录 + 点屏验证 | ✅ **已通过**：`lvgl_demo_v9` 烧录成功，LVGL benchmark 正常显示、GT911 触摸有响应 |
+
+> 首次上板时 `08_lvgl_demo_v9` 崩溃黑屏，根因是托管组件 `esp_lcd_ili9881c` 泄漏 i2c1 总线。
+> 已修复并固化到 `scripts/patch-ili9881c.sh`，详见 `docs/known-issues.md`。
 
 已确认生效的构建配置（读自 `firmware/lvgl-starter/sdkconfig`）：
 `CONFIG_BSP_LCD_TYPE_720_1280_7_INCH=y`、`CONFIG_ESP32P4_REV_MIN_300=y`（rev3_x）、
