@@ -11,5 +11,7 @@ dependencies.lock
 
 # 本地工具/日志
 *.log
-.vscode/
+# 保留工程级配置（编译数据库/烧录参数/IDF 实例），其余 VS Code 本地状态不入库
+.vscode/*
+!.vscode/settings.json
 __pycache__/

@@ -1,0 +1,16 @@
+{
+  "idf.flashType": "UART",
+  "idf.port": "detect",
+  "idf.saveBeforeBuild": true,
+  "idf.enableIdfComponentManager": true,
+  "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
+  "files.associations": {
+    "*.h": "c",
+    "sdkconfig": "properties"
+  },
+  "search.exclude": {
+    "**/build": true,
+    "**/managed_components": true
+  },
+  "idf.currentSetup": "/home/mmknet/esp/esp-idf"
+}
