@@ -20,7 +20,10 @@
 | `docs/bringup.md` | 首次上板检查清单（含芯片 revision 判定） |
 | `scripts/env.sh` | 加载 ESP-IDF 环境（`source` 用） |
 | `scripts/install-idf.sh` | ESP-IDF v5.5.5 安装脚本（已执行过，重装可复用） |
-| `scripts/build-starter.sh` | 清空 sdkconfig 并编译 lvgl-starter，输出日志到 `~/workspace/` |
+| `scripts/build-starter.sh` | 清空 sdkconfig 并编译 lvgl-starter（自动打 ili9881c 补丁） |
+| `scripts/patch-ili9881c.sh` | 修复托管组件的 i2c1 总线泄漏（幂等，组件重下载后自动重打） |
+| `firmware/colorbar/` | 07 色条示例：纯 esp_lcd、不碰触摸，用于隔离显示层问题 |
+| `docs/known-issues.md` | 已知问题与修复记录（黑屏根因 / 背光警告 / 串口权限） |
 | `.vscode/settings.json` | `firmware/lvgl-starter/` 内：编译数据库 + 串口烧录参数 |
 
 ## VS Code 环境（可选，已配好）
