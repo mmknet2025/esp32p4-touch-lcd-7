@@ -23,6 +23,6 @@ bash scripts/flash-cockpit.sh
 
 1. 芯片为 **ESP32-P4 rev v3.2** + 7 寸 **ILI9881C**（`720×1280`）+ **GT9271** 触摸 + **ES8311/ES7210** 音频。
 2. **禁止密钥进 `.bin`**（`API_SERVER_KEY` / `DASHSCOPE_API_KEY` 仅留 `~/.hermes/.env`，板端经局域网白名单 `/config` 注入 NVS）。
-3. `factory` 分区 `10 MB`（现役约 `8.2 MB`，剩余 `22%`），大字体与词典必须放 SPIFFS 或独立分区，禁止硬编进 app `.bin`。
+3. `factory` 分区 `10 MB`（现役约 `8.2 MB`，剩余 `22%`），大字体放 SPIFFS，全拼词典 `dict_pinyin.dat` 放独立 `dict` 分区（`0x1200000`，2 MB）；**Quad Flash 运行时 `esp_partition_mmap` 有 16 MB（24-bit）门禁**，超过 `0x1000000` 的分区必须用 `esp_partition_read` 读入 PSRAM，禁止 `mmap`。
 4. 禁止在非 LVGL 主线程调用 `lv_*`；所有跨线程 UI 更新经状态变量交由 `lv_timer` 刷新。
 5. 里程碑完成后先提交代码仓，再回写 `~/Gulong_Vault/40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/manifest.md` 与 `~/Gulong_Vault/log.md`（不在 Vault 复制整份源码）。
