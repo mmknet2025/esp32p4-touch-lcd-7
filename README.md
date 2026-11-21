@@ -61,6 +61,7 @@ GUI 里可用：状态栏 `ESP-IDF` 图标（构建/烧录/监视）、`F1` → 
 | 首次编译验证 | ✅ `lvgl_demo_v9.bin` 1.15 MB，2174 个构建目标全过，托管组件 23 个拉取成功 |
 | 开发板连接 | ✅ `/dev/ttyACM0`（CH343P，`1a86:55d3`），ESP32-P4 **rev v3.2**，MAC `e8:f6:0a:ee:9c:be` |
 | 烧录 + 点屏验证 | ✅ **已通过**：`lvgl_demo_v9` 烧录成功，LVGL benchmark 正常显示、GT911 触摸有响应 |
+| **板上当前固件** | **官方出厂 Brookesia**（2026-11-19 20:05 实读 flash：分区表 @0x9000、app @0x200000 = `esp32-p4-lcd-x-brookesia`/`f15098f-dirty`，与 `~/workspace/ESP32-P4-WIFI6-Touch-LCD-7_FactoryOnly_20261105.bin` 逐字一致）；小智固件与自定义 UI 仅存在于 `build/` 产物中 |
 
 > 首次上板时 `08_lvgl_demo_v9` 崩溃黑屏，根因是托管组件 `esp_lcd_ili9881c` 泄漏 i2c1 总线。
 > 已修复并固化到 `scripts/patch-ili9881c.sh`，详见 `docs/known-issues.md`。
