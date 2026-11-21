@@ -25,4 +25,5 @@ bash scripts/flash-cockpit.sh
 2. **禁止密钥进 `.bin`**（`API_SERVER_KEY` / `DASHSCOPE_API_KEY` 仅留 `~/.hermes/.env`，板端经局域网白名单 `/config` 注入 NVS）。
 3. `factory` 分区 `10 MB`（现役约 `8.2 MB`，剩余 `22%`），大字体放 SPIFFS，全拼词典 `dict_pinyin.dat` 放独立 `dict` 分区（`0x1200000`，2 MB）；**Quad Flash 运行时 `esp_partition_mmap` 有 16 MB（24-bit）门禁**，超过 `0x1000000` 的分区必须用 `esp_partition_read` 读入 PSRAM，禁止 `mmap`。
 4. 禁止在非 LVGL 主线程调用 `lv_*`；所有跨线程 UI 更新经状态变量交由 `lv_timer` 刷新。
-5. 里程碑完成后先提交代码仓，再回写 `~/Gulong_Vault/40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/manifest.md` 与 `~/Gulong_Vault/log.md`（不在 Vault 复制整份源码）。
+5. **Wi-Fi 低延迟与 SDIO/语音红线**：桌面常供电平板须调 `esp_wifi_set_ps(WIFI_PS_NONE)` 关 Modem Sleep；严禁在高频 `lv_timer` 中调同步 `esp_wifi_sta_get_ap_info()` 争抢 SDIO（须节流 ≥10s 且避开语音/HTTP 活跃期）；录音结束须立即 `board_codec_dev_stop()`，弃流用 `SO_LINGER{1,0}` 发 TCP RST。
+6. 指令舱支持 2×3 最多 6 张动态卡（主机 `~/workspace/hermes-voice-bridge/cards.json` 热更新，含「完全升级」「知识库审计」）；里程碑完成后先提交代码仓，再回写 `~/Gulong_Vault/40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/manifest.md`、`DEV-GUIDE.md` 与 `~/Gulong_Vault/log.md`（不在 Vault 复制整份源码）。
