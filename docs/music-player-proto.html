@@ -1,0 +1,1596 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ESP32-P4 7寸平板 · 音乐播放器 1280×720 交互原型</title>
+<style>
+  :root {
+    --bg-outer: #0b0e12;
+    --emerald: #2ee58a;
+    --emerald-soft: rgba(46, 229, 138, 0.22);
+    --emerald-border: rgba(46, 229, 138, 0.55);
+    --coral: #ff5b54;
+    --glass-card: rgba(14, 24, 22, 0.78);
+    --glass-tile: rgba(255, 255, 255, 0.09);
+    --glass-tile-hi: rgba(46, 229, 138, 0.24);
+    --line: rgba(255, 255, 255, 0.12);
+    --text-pri: #f3f8f6;
+    --text-sec: rgba(226, 240, 234, 0.72);
+    --text-muted: rgba(200, 220, 212, 0.48);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+
+  body {
+    background: var(--bg-outer);
+    color: var(--text-pri);
+    font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 16px 20px 28px;
+    gap: 14px;
+  }
+
+  /* 顶部预览工具条（不属于平板屏幕） */
+  .toolbar {
+    width: 1280px;
+    max-width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    border-radius: 12px;
+    background: #141920;
+    border: 1px solid #26303d;
+    font-size: 13px;
+    color: #9fb0c4;
+    flex-wrap: wrap;
+  }
+  .toolbar strong { color: #e9f2ff; font-weight: 600; }
+  .toolbar .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tb-btn {
+    background: #1d2632;
+    color: #dce7f5;
+    border: 1px solid #303f52;
+    padding: 6px 12px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 12px;
+    transition: all 0.15s;
+  }
+  .tb-btn:hover { border-color: var(--emerald); color: #fff; }
+  .tb-btn.active { background: rgba(46,229,138,0.16); border-color: var(--emerald); color: var(--emerald); }
+
+  /* 1280x720 平板物理外壳容器 */
+  .stage-wrap {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    overflow: auto;
+  }
+  .tablet-bezel {
+    padding: 14px;
+    border-radius: 28px;
+    background: linear-gradient(145deg, #252a30, #121519);
+    box-shadow: 0 28px 80px rgba(0,0,0,0.72), inset 0 1px 1px rgba(255,255,255,0.12);
+    transform-origin: top center;
+  }
+  .screen {
+    width: 1280px;
+    height: 720px;
+    border-radius: 14px;
+    position: relative;
+    overflow: hidden;
+    background: #0d1f16;
+  }
+
+  /* 全屏壁纸层（LVGL 可由 /sdcard/wallpapers/*.jpg 直接加载） */
+  .wallpaper {
+    position: absolute;
+    inset: 0;
+    transition: background 0.35s ease;
+  }
+  .wallpaper.wp-forest {
+    background:
+      radial-gradient(circle at 18% 15%, rgba(114, 245, 90, 0.65) 0%, transparent 38%),
+      radial-gradient(circle at 78% 12%, rgba(90, 210, 255, 0.42) 0%, transparent 40%),
+      radial-gradient(circle at 88% 72%, rgba(86, 224, 98, 0.52) 0%, transparent 42%),
+      radial-gradient(circle at 36% 85%, rgba(34, 150, 74, 0.55) 0%, transparent 45%),
+      linear-gradient(135deg, #0b2615 0%, #154524 38%, #0c2b22 72%, #071912 100%);
+  }
+  .wallpaper.wp-forest::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-image:
+      radial-gradient(18px 10px at 12% 24%, rgba(164, 255, 110, 0.35), transparent),
+      radial-gradient(24px 12px at 26% 18%, rgba(72, 214, 98, 0.38), transparent),
+      radial-gradient(22px 14px at 66% 22%, rgba(145, 255, 128, 0.3), transparent),
+      radial-gradient(30px 14px at 84% 34%, rgba(68, 200, 110, 0.35), transparent),
+      radial-gradient(26px 12px at 74% 82%, rgba(128, 248, 102, 0.34), transparent),
+      radial-gradient(20px 10px at 14% 78%, rgba(92, 232, 128, 0.3), transparent);
+    pointer-events: none;
+  }
+  .wallpaper.wp-obsidian {
+    background:
+      radial-gradient(circle at 20% 20%, rgba(46, 229, 138, 0.22) 0%, transparent 45%),
+      radial-gradient(circle at 82% 78%, rgba(56, 189, 248, 0.18) 0%, transparent 48%),
+      linear-gradient(145deg, #090d12 0%, #101822 50%, #090e14 100%);
+  }
+  .wallpaper.wp-amber {
+    background:
+      radial-gradient(circle at 22% 18%, rgba(251, 191, 36, 0.32) 0%, transparent 44%),
+      radial-gradient(circle at 80% 76%, rgba(239, 68, 68, 0.24) 0%, transparent 46%),
+      linear-gradient(135deg, #1b120a 0%, #2a1810 48%, #120c08 100%);
+  }
+
+  /* 顶部右侧背景透明时钟（还原灵镜风格，但 720px 高度完全不遮挡内容） */
+  .bg-clock {
+    position: absolute;
+    top: 10px;
+    right: 34px;
+    font-size: 38px;
+    font-weight: 800;
+    letter-spacing: 3px;
+    color: rgba(255, 255, 255, 0.22);
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  /* 主半透明毛玻璃浮窗（1200×648，x=40, y=36） */
+  .main-card {
+    position: absolute;
+    left: 40px;
+    top: 36px;
+    width: 1200px;
+    height: 648px;
+    border-radius: 26px;
+    background: var(--glass-card);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border: 1px solid var(--line);
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.45);
+    display: flex;
+    padding: 26px 28px;
+    gap: 28px;
+    z-index: 2;
+  }
+
+  /* ===== 左栏（456px）===== */
+  .left-col {
+    width: 456px;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    flex-shrink: 0;
+  }
+
+  /* 搜索框 + AI 语音键 */
+  .search-row {
+    height: 60px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .search-pill {
+    flex: 1;
+    height: 60px;
+    border-radius: 30px;
+    background: rgba(255, 255, 255, 0.11);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    display: flex;
+    align-items: center;
+    padding: 0 20px;
+    gap: 12px;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .search-pill:focus-within {
+    border-color: var(--emerald);
+    background: rgba(255, 255, 255, 0.15);
+  }
+  .search-pill input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text-pri);
+    font-size: 20px;
+    font-family: inherit;
+  }
+  .search-pill input::placeholder { color: rgba(235, 248, 242, 0.72); }
+
+  .ai-voice-btn {
+    width: 60px;
+    height: 60px;
+    border-radius: 50%;
+    border: 1px solid rgba(46, 229, 138, 0.65);
+    background: radial-gradient(circle at 35% 30%, #4df5a2, #18a562);
+    box-shadow: 0 0 20px rgba(46, 229, 138, 0.42);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: transform 0.12s, box-shadow 0.2s;
+  }
+  .ai-voice-btn:active { transform: scale(0.93); }
+  .ai-voice-btn.listening {
+    animation: pulse-ring 1.1s infinite;
+    background: radial-gradient(circle at 35% 30%, #ff7a72, #d9363e);
+    border-color: #ff9c96;
+  }
+  @keyframes pulse-ring {
+    0% { box-shadow: 0 0 0 0 rgba(255, 91, 84, 0.65); }
+    70% { box-shadow: 0 0 0 14px rgba(255, 91, 84, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(255, 91, 84, 0); }
+  }
+
+  /* 中段大封面卡片 */
+  .cover-card {
+    flex: 1;
+    border-radius: 22px;
+    position: relative;
+    overflow: hidden;
+    background: #0c1218;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    padding: 22px;
+  }
+  .cover-art {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .cover-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(6, 12, 16, 0.92) 0%, rgba(6, 12, 16, 0.56) 52%, rgba(6, 12, 16, 0.18) 100%),
+                linear-gradient(0deg, rgba(6, 12, 16, 0.88) 0%, transparent 55%);
+  }
+  .cover-top-badge {
+    position: absolute;
+    top: 16px;
+    left: 18px;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(12, 24, 20, 0.72);
+    border: 1px solid rgba(46, 229, 138, 0.38);
+    font-size: 14px;
+    color: var(--emerald);
+  }
+  .eq-bars {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 12px;
+  }
+  .eq-bars span {
+    width: 3px;
+    background: var(--emerald);
+    border-radius: 2px;
+    height: 4px;
+    transition: height 0.12s;
+  }
+  .playing .eq-bars span:nth-child(1) { animation: eq 0.65s infinite alternate; }
+  .playing .eq-bars span:nth-child(2) { animation: eq 0.45s infinite alternate 0.15s; }
+  .playing .eq-bars span:nth-child(3) { animation: eq 0.75s infinite alternate 0.3s; }
+  @keyframes eq { from { height: 3px; } to { height: 12px; } }
+
+  .cover-bottom {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .cover-play-btn {
+    width: 66px;
+    height: 66px;
+    border-radius: 50%;
+    background: var(--emerald);
+    border: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 8px 24px rgba(46, 229, 138, 0.42);
+    flex-shrink: 0;
+    transition: transform 0.12s;
+  }
+  .cover-play-btn:active { transform: scale(0.94); }
+  .cover-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .cover-count { font-size: 16px; color: var(--text-sec); }
+  .cover-title { font-size: 26px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cover-now { font-size: 16px; color: var(--emerald); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+
+  /* 底部 4 个大圆角 Tab */
+  .tab-row {
+    height: 112px;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 13px;
+  }
+  .tab-tile {
+    border-radius: 18px;
+    background: var(--glass-tile);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    cursor: pointer;
+    color: var(--text-sec);
+    font-size: 20px;
+    font-weight: 600;
+    transition: all 0.16s;
+  }
+  .tab-tile:hover { background: rgba(255, 255, 255, 0.14); }
+  .tab-tile.active {
+    background: var(--glass-tile-hi);
+    border-color: var(--emerald-border);
+    color: var(--emerald);
+    box-shadow: inset 0 0 18px rgba(46, 229, 138, 0.16);
+  }
+  .tab-tile svg { width: 32px; height: 32px; }
+
+  /* ===== 右栏（660px）===== */
+  .right-col {
+    flex: 1;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .right-header {
+    height: 52px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 10px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    flex-shrink: 0;
+  }
+  .right-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 24px;
+    font-weight: 700;
+    color: #fff;
+  }
+  .right-sub-pill {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text-sec);
+    background: rgba(255,255,255,0.08);
+    padding: 4px 12px;
+    border-radius: 999px;
+  }
+  .close-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #fff;
+    font-size: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .close-btn:hover { background: rgba(255, 91, 84, 0.28); border-color: var(--coral); }
+
+  /* 列表滚动区 */
+  .list-area {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 4px 8px 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .list-area::-webkit-scrollbar { width: 6px; }
+  .list-area::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.22); border-radius: 3px; }
+
+  .track-row {
+    height: 66px;
+    flex-shrink: 0;
+    border-radius: 14px;
+    padding: 0 14px 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    cursor: pointer;
+    position: relative;
+    transition: background 0.12s;
+  }
+  .track-row:hover { background: rgba(255, 255, 255, 0.07); }
+  .track-row.playing-local { background: rgba(255, 91, 84, 0.12); }
+  .track-row.playing-local .row-idx,
+  .track-row.playing-local .row-name { color: var(--coral); font-weight: 700; }
+  .track-row.playing-green { background: rgba(46, 229, 138, 0.12); }
+  .track-row.playing-green .row-idx,
+  .track-row.playing-green .row-name { color: var(--emerald); font-weight: 700; }
+
+  .net-bar {
+    position: absolute;
+    left: 0;
+    top: 12px;
+    bottom: 12px;
+    width: 5px;
+    border-radius: 3px;
+    background: var(--emerald);
+  }
+
+  .row-idx {
+    width: 34px;
+    text-align: right;
+    font-size: 20px;
+    color: var(--text-sec);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+  .row-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .row-name {
+    font-size: 21px;
+    color: var(--text-pri);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .row-meta {
+    font-size: 13px;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .badge-dl {
+    color: var(--emerald);
+    background: rgba(46, 229, 138, 0.16);
+    padding: 1px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+  }
+  .badge-dl.downloading {
+    color: #fbbf24;
+    background: rgba(251, 191, 36, 0.18);
+  }
+  .badge-best {
+    color: #062816;
+    background: var(--emerald);
+    padding: 1px 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .row-dl-fill {
+    position: absolute;
+    left: 0;
+    top: 4px;
+    bottom: 4px;
+    border-radius: 10px;
+    background: linear-gradient(90deg, rgba(34, 224, 118, 0.86), rgba(46, 229, 138, 0.72));
+    pointer-events: none;
+    z-index: 0;
+    transition: width 0.25s linear;
+  }
+  .track-row > *:not(.row-dl-fill) {
+    position: relative;
+    z-index: 1;
+  }
+  .track-row.dl-full .row-idx,
+  .track-row.dl-full .row-name,
+  .track-row.dl-full .row-meta,
+  .track-row.dl-full .icon-btn {
+    color: #ffffff;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  }
+
+  /* 顶部居中深色灵动岛胶囊（1:1 还原截图「✓ 下载完成 ✕」） */
+  .top-pill {
+    position: absolute;
+    left: 50%;
+    top: 26px;
+    transform: translateX(-50%) translateY(-18px);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 25;
+    height: 54px;
+    padding: 0 18px 0 16px;
+    border-radius: 999px;
+    background: rgba(10, 20, 28, 0.94);
+    border: 1px solid rgba(46, 229, 138, 0.45);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: #ffffff;
+    font-size: 21px;
+    font-weight: 700;
+    transition: opacity 0.22s ease, transform 0.22s ease;
+  }
+  .top-pill.show {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(-50%) translateY(0);
+  }
+  .top-pill-close {
+    background: transparent;
+    border: none;
+    color: rgba(255, 255, 255, 0.8);
+    font-size: 20px;
+    cursor: pointer;
+    padding: 2px 4px;
+    line-height: 1;
+  }
+  .top-pill-close:hover { color: #fff; }
+  .badge-live {
+    color: #fff;
+    background: rgba(255, 91, 84, 0.85);
+    padding: 1px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .icon-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    border: none;
+    background: transparent;
+    color: var(--text-sec);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+  }
+  .icon-btn:hover { background: rgba(255,255,255,0.12); color: #fff; }
+  .icon-btn.danger { color: var(--coral); background: rgba(255, 91, 84, 0.14); }
+  .icon-btn.accent { color: var(--emerald); background: rgba(46, 229, 138, 0.14); }
+
+  /* VU 表 & 皮肤面板（第 4 个 Tab） */
+  .vu-panel {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 12px 2px 4px;
+  }
+  .vu-canvas-box {
+    flex: 1;
+    border-radius: 18px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    overflow: hidden;
+    position: relative;
+    background: #1a1510;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #vuCanvas { width: 100%; height: 100%; display: block; }
+  .vu-controls {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .chip-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .chip-label { font-size: 15px; color: var(--text-sec); margin-right: 2px; }
+  .chip {
+    padding: 8px 14px;
+    border-radius: 12px;
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.14);
+    color: var(--text-pri);
+    font-size: 15px;
+    cursor: pointer;
+  }
+  .chip.active {
+    background: rgba(46, 229, 138, 0.22);
+    border-color: var(--emerald);
+    color: var(--emerald);
+    font-weight: 600;
+  }
+
+  /* 底栏播放控制条 */
+  .transport-bar {
+    height: 68px;
+    flex-shrink: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.14);
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding-top: 10px;
+  }
+  .time-lbl {
+    width: 60px;
+    font-size: 20px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: #fff;
+  }
+  .progress-wrap {
+    flex: 1;
+    height: 24px;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+  }
+  .progress-track {
+    width: 100%;
+    height: 8px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.22);
+    position: relative;
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    width: 28%;
+    border-radius: 4px;
+    background: linear-gradient(90deg, var(--emerald), #58c7ff);
+    transition: width 0.2s linear;
+  }
+  .ctrl-btns {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .ctrl-btn {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+    border: none;
+    background: transparent;
+    color: #9be8ff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.12s, transform 0.1s;
+  }
+  .ctrl-btn:hover { background: rgba(255,255,255,0.12); color: #fff; }
+  .ctrl-btn:active { transform: scale(0.92); }
+  .ctrl-btn.primary {
+    background: rgba(255, 255, 255, 0.16);
+    color: #fff;
+  }
+  .ctrl-btn.active { color: var(--emerald); }
+
+  /* 底部悬浮 AI 语音胶囊（1:1 还原截图白色圆角气泡） */
+  .ai-toast {
+    position: absolute;
+    left: 50%;
+    bottom: 22px;
+    transform: translateX(-50%) translateY(20px);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 20;
+    max-width: 900px;
+    padding: 13px 28px;
+    border-radius: 999px;
+    background: rgba(242, 248, 245, 0.96);
+    color: #1c2d27;
+    font-size: 21px;
+    font-weight: 600;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    transition: opacity 0.22s ease, transform 0.22s ease;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ai-toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+  .ai-toast.tool {
+    color: #2f5e4e;
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 19px;
+  }
+
+  /* 坐标/LVGL 规格标注层（点击顶部按钮开关） */
+  .spec-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 30;
+    display: none;
+  }
+  .show-spec .spec-overlay { display: block; }
+  .spec-box {
+    position: absolute;
+    border: 1.5px dashed #fbbf24;
+    background: rgba(251, 191, 36, 0.06);
+  }
+  .spec-tag {
+    position: absolute;
+    top: -1px;
+    left: -1px;
+    background: #fbbf24;
+    color: #111;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 6px;
+    font-family: ui-monospace, monospace;
+  }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div>
+    <strong>ESP32-P4 7寸平板（1280×720）· 新版 MusicPlayer 交互原型</strong>
+    <span style="margin-left:10px;">LVGL 9.5 可直接 1:1 实现 · 点击绿色语音键可体验「一句话搜歌下载」完整流程</span>
+  </div>
+  <div class="actions">
+    <button class="tb-btn" id="btnDemoVoice">🎙 模拟「你好小智 → 帮我下一下邓紫棋的后会无期」</button>
+    <button class="tb-btn" id="btnSpec">显示 LVGL 像素标注</button>
+    <button class="tb-btn active" data-scale="1">100% (1:1)</button>
+    <button class="tb-btn" data-scale="0.85">85%</button>
+    <button class="tb-btn" data-scale="0.72">72%</button>
+  </div>
+</div>
+
+<div class="stage-wrap">
+  <div class="tablet-bezel" id="bezel">
+    <div class="screen" id="screen">
+      <!-- 全屏壁纸 -->
+      <div class="wallpaper wp-forest" id="wallpaper"></div>
+      <div class="bg-clock" id="bgClock">19:59</div>
+
+      <!-- 半透明主浮窗 1200×648 -->
+      <div class="main-card">
+        <!-- 左栏 -->
+        <div class="left-col">
+          <div class="search-row">
+            <div class="search-pill">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#dcefe6" stroke-width="2.2" stroke-linecap="round">
+                <path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/>
+              </svg>
+              <input id="searchInput" type="text" placeholder="搜索歌名 / 歌手（回车搜全网）" />
+            </div>
+            <button class="ai-voice-btn" id="voiceBtn" title="单击语音点歌 / 搜歌下载">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#062816" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="9" y="2" width="6" height="12" rx="3"/>
+                <path d="M5 10a7 7 0 0 0 14 0"/>
+                <path d="M12 17v4M8 21h8"/>
+              </svg>
+            </button>
+          </div>
+
+          <div class="cover-card playing" id="coverCard">
+            <!-- 霓虹戴耳机人像风格插画（LVGL 实际从 /sdcard/music/cover.jpg 加载） -->
+            <svg class="cover-art" viewBox="0 0 460 350" preserveAspectRatio="xMidYMid slice">
+              <defs>
+                <linearGradient id="cbg" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#070c12"/>
+                  <stop offset="55%" stop-color="#132234"/>
+                  <stop offset="100%" stop-color="#1a1228"/>
+                </linearGradient>
+                <radialGradient id="neon1" cx="72%" cy="48%" r="48%">
+                  <stop offset="0%" stop-color="#ff6b4a" stop-opacity="0.72"/>
+                  <stop offset="40%" stop-color="#fbbf24" stop-opacity="0.45"/>
+                  <stop offset="72%" stop-color="#2ee58a" stop-opacity="0.32"/>
+                  <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0"/>
+                </radialGradient>
+                <radialGradient id="glowRing" cx="50%" cy="50%" r="50%">
+                  <stop offset="65%" stop-color="#fbbf24" stop-opacity="0"/>
+                  <stop offset="88%" stop-color="#fbbf24" stop-opacity="0.9"/>
+                  <stop offset="100%" stop-color="#ff5b54" stop-opacity="0"/>
+                </radialGradient>
+              </defs>
+              <rect width="460" height="350" fill="url(#cbg)"/>
+              <circle cx="320" cy="170" r="175" fill="url(#neon1)"/>
+              <!-- 黑胶 / 耳机轮廓装饰 -->
+              <circle cx="332" cy="158" r="78" fill="#0d131a" stroke="#fbbf24" stroke-width="5" opacity="0.9"/>
+              <circle cx="332" cy="158" r="56" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="2" stroke-dasharray="10 6"/>
+              <circle cx="332" cy="158" r="30" fill="#1b2633" stroke="#2ee58a" stroke-width="3"/>
+              <circle cx="332" cy="158" r="9" fill="#fbbf24"/>
+              <path d="M235 162 C235 72, 398 62, 412 152" fill="none" stroke="#e2f3ec" stroke-width="10" stroke-linecap="round" opacity="0.75"/>
+              <path d="M220 265 Q300 225 440 250" fill="none" stroke="rgba(46,229,138,0.45)" stroke-width="3"/>
+              <path d="M240 285 Q325 250 450 278" fill="none" stroke="rgba(56,189,248,0.45)" stroke-width="2"/>
+            </svg>
+            <div class="cover-scrim"></div>
+
+            <div class="cover-top-badge" id="sourceBadge">
+              <div class="eq-bars"><span></span><span></span><span></span></div>
+              <span id="sourceBadgeText">TF 卡 · 唤醒就绪「你好小智」</span>
+            </div>
+
+            <div class="cover-bottom">
+              <button class="cover-play-btn" id="coverPlayBtn" title="播放 / 暂停">
+                <svg id="coverPlayIcon" width="28" height="28" viewBox="0 0 24 24" fill="#062816">
+                  <rect x="6" y="4" width="4.5" height="16" rx="1.5"/>
+                  <rect x="13.5" y="4" width="4.5" height="16" rx="1.5"/>
+                </svg>
+              </button>
+              <div class="cover-meta">
+                <div class="cover-count" id="songCount">8 Songs</div>
+                <div class="cover-title" id="playlistTitle">默认歌单</div>
+                <div class="cover-now" id="nowPlayingTitle">正在播放：后会无期 - 邓紫棋</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="tab-row">
+            <button class="tab-tile active" data-tab="local">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+              </svg>
+              <span>本地</span>
+            </button>
+            <button class="tab-tile" data-tab="network">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+                <path d="M12 11v6m0-6 3-1v4"/>
+              </svg>
+              <span>网络</span>
+            </button>
+            <button class="tab-tile" data-tab="radio">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4.9 7.5 16 3"/>
+                <rect x="3" y="8" width="18" height="12" rx="2"/>
+                <circle cx="8.5" cy="14" r="2"/>
+                <path d="M14 12h4M14 16h4"/>
+              </svg>
+              <span>电台</span>
+            </button>
+            <button class="tab-tile" data-tab="vu">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 16a9 9 0 0 1 18 0"/>
+                <path d="M12 16 16.5 9.5"/>
+                <circle cx="12" cy="16" r="1.5" fill="currentColor"/>
+              </svg>
+              <span>VU 表</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 右栏 -->
+        <div class="right-col">
+          <div class="right-header">
+            <div class="right-title-wrap">
+              <span id="rightTitle">歌曲列表</span>
+              <span class="right-sub-pill" id="rightSubPill">/sdcard/music · UTF-8</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <button class="close-btn" id="minBtn" title="最小化（后台继续播歌，可切 Hermes 工作）">—</button>
+              <button class="close-btn" id="closeBtn" title="彻底停止播放并退出">✕</button>
+            </div>
+          </div>
+
+          <div class="list-area" id="listArea"></div>
+
+          <div class="vu-panel" id="vuPanel" style="display:none;">
+            <div class="vu-canvas-box">
+              <canvas id="vuCanvas" width="660" height="330"></canvas>
+            </div>
+            <div class="vu-controls">
+              <div class="chip-group">
+                <span class="chip-label">VU 表盘</span>
+                <button class="chip active" data-vu="style2">复古暖黄</button>
+                <button class="chip" data-vu="style3">暗金黑底</button>
+                <button class="chip" data-vu="style4">翡翠仪盘</button>
+              </div>
+              <div class="chip-group">
+                <span class="chip-label">壁纸</span>
+                <button class="chip active" data-wp="wp-forest">绿林光斑</button>
+                <button class="chip" data-wp="wp-obsidian">深空暗夜</button>
+                <button class="chip" data-wp="wp-amber">暖光录音棚</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="transport-bar">
+            <div class="time-lbl" id="timeLbl">0:56</div>
+            <div class="progress-wrap" id="progressWrap">
+              <div class="progress-track">
+                <div class="progress-fill" id="progressFill"></div>
+              </div>
+            </div>
+            <div class="ctrl-btns">
+              <button class="ctrl-btn" id="shuffleBtn" title="顺序 / 随机">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/>
+                </svg>
+              </button>
+              <button class="ctrl-btn" id="prevBtn" title="上一首">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="4" y="5" width="3" height="14" rx="1"/>
+                  <path d="M19 5.5v13L8.5 12z"/>
+                </svg>
+              </button>
+              <button class="ctrl-btn primary" id="playPauseBtn" title="播放 / 暂停">
+                <svg id="transportPlayIcon" width="26" height="26" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="6" y="4" width="4.5" height="16" rx="1.5"/>
+                  <rect x="13.5" y="4" width="4.5" height="16" rx="1.5"/>
+                </svg>
+              </button>
+              <button class="ctrl-btn" id="nextBtn" title="下一首">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="17" y="5" width="3" height="14" rx="1"/>
+                  <path d="M5 5.5v13L15.5 12z"/>
+                </svg>
+              </button>
+              <button class="ctrl-btn" id="quickVuBtn" title="快捷切 VU 表">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+                  <path d="M3 17a9 9 0 0 1 18 0M12 17l4-6"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 顶部居中灵动岛胶囊（「✓ 下载完成 ✕」） -->
+      <div class="top-pill" id="topPill">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#2ee58a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"/>
+          <path d="m8 12.5 2.7 2.7L16.5 9"/>
+        </svg>
+        <span id="topPillText">下载完成</span>
+        <button class="top-pill-close" id="topPillClose" title="关闭">✕</button>
+      </div>
+
+      <!-- 底部 AI 语音状态胶囊 -->
+      <div class="ai-toast" id="aiToast"></div>
+
+      <!-- LVGL 像素标注叠加层 -->
+      <div class="spec-overlay">
+        <div class="spec-box" style="left:40px;top:36px;width:1200px;height:648px;">
+          <div class="spec-tag">main_card (40,36) 1200×648 r=26 bg_opa=200</div>
+        </div>
+        <div class="spec-box" style="left:68px;top:62px;width:456px;height:60px;">
+          <div class="spec-tag">search_pill 384×60 + voice_btn 60×60</div>
+        </div>
+        <div class="spec-box" style="left:68px;top:140px;width:456px;height:326px;">
+          <div class="spec-tag">cover_card 456×326 (/sdcard/music/cover.jpg)</div>
+        </div>
+        <div class="spec-box" style="left:68px;top:484px;width:456px;height:112px;">
+          <div class="spec-tag">4× tab_btn (104×112, gap=13)</div>
+        </div>
+        <div class="spec-box" style="left:552px;top:62px;width:660px;height:52px;">
+          <div class="spec-tag">right_hdr 660×52</div>
+        </div>
+        <div class="spec-box" style="left:552px;top:120px;width:660px;height:470px;">
+          <div class="spec-tag">list_area / vu_canvas 660×470 (row h=66)</div>
+        </div>
+        <div class="spec-box" style="left:552px;top:594px;width:660px;height:64px;">
+          <div class="spec-tag">transport_bar 660×64</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const state = {
+    tab: "local",
+    isPlaying: true,
+    shuffle: false,
+    progressSec: 56,
+    durationSec: 215,
+    vuStyle: "style2",
+    wp: "wp-forest",
+    expandedRowId: null,
+    activeSource: "local", // local | network | radio
+    activeId: "l3",
+    localTracks: [
+      { id: "l1", title: "17岁 (Live) - 刘德华", meta: "MP3 · 4.2 MB · /sdcard/music", dur: 242 },
+      { id: "l2", title: "Honey - 王心凌", meta: "MP3 · 3.4 MB · /sdcard/music", dur: 211 },
+      { id: "l3", title: "后会无期 - 邓紫棋", meta: "MP3 · 3.8 MB · /sdcard/music", dur: 215 },
+      { id: "l4", title: "大鱼 - 周深", meta: "MP3 · 4.9 MB · /sdcard/music", dur: 313 },
+      { id: "l5", title: "一生所爱 - 卢冠廷, 莫文蔚", meta: "MP3 · 4.5 MB · /sdcard/music", dur: 273 },
+      { id: "l6", title: "For Elise - Beethoven", meta: "MP3 · 477 KB · /spiffs/music", dur: 118 },
+      { id: "l7", title: "Waka Waka", meta: "MP3 · 776 KB · /spiffs/music", dur: 196 },
+      { id: "l8", title: "晴天 - 周杰伦", meta: "MP3 · 4.1 MB · /sdcard/music", dur: 269 },
+    ],
+    networkTracks: [
+      { id: "n1", title: "后会无期 - G.E.M.邓紫棋 (原版)", meta: "匹配度 99% · 192kbps MP3", dur: 215, downloaded: false, dlPct: 0, best: true },
+      { id: "n2", title: "后会无期 (G.E.M.重生版) - G.E.M.邓紫棋", meta: "匹配度 94% · 192kbps MP3", dur: 218, downloaded: false, dlPct: 0 },
+      { id: "n3", title: "后会无期 (钢琴版纯音乐) - G.E.M.邓紫棋", meta: "匹配度 86% · 192kbps MP3", dur: 204, downloaded: false, dlPct: 0 },
+      { id: "n4", title: "后会无期 - 徐良, 汪苏泷", meta: "匹配度 72% · 192kbps MP3", dur: 211, downloaded: false, dlPct: 0 },
+      { id: "n5", title: "后会无期 (翻自 汪苏泷/徐良) - 胖胖胖", meta: "匹配度 64% · 192kbps MP3", dur: 208, downloaded: false, dlPct: 0 },
+      { id: "n6", title: "后会无期 (Live 现场版) - 邓紫棋", meta: "匹配度 88% · 192kbps MP3", dur: 230, downloaded: false, dlPct: 0 },
+    ],
+    radios: [
+      { id: "r1", title: "江苏经典流行音乐", meta: "FM 97.5 · 主机桥接转流 MP3" },
+      { id: "r2", title: "上海动感 101", meta: "FM 101.7 · 主机桥接转流 MP3" },
+      { id: "r3", title: "广东音乐之声", meta: "FM 99.3 · 主机桥接转流 MP3" },
+      { id: "r4", title: "河北音乐广播", meta: "FM 102.4 · 主机桥接转流 MP3" },
+      { id: "r5", title: "上海流行音乐 Love Radio", meta: "FM 103.7 · 主机桥接转流 MP3" },
+      { id: "r6", title: "苏州音乐广播", meta: "FM 94.8 · 主机桥接转流 MP3" },
+      { id: "r7", title: "北京音乐广播", meta: "FM 97.4 · 主机桥接转流 MP3" },
+    ],
+  };
+
+  const listArea = document.getElementById("listArea");
+  const vuPanel = document.getElementById("vuPanel");
+  const rightTitle = document.getElementById("rightTitle");
+  const rightSubPill = document.getElementById("rightSubPill");
+  const songCount = document.getElementById("songCount");
+  const playlistTitle = document.getElementById("playlistTitle");
+  const nowPlayingTitle = document.getElementById("nowPlayingTitle");
+  const sourceBadgeText = document.getElementById("sourceBadgeText");
+  const coverCard = document.getElementById("coverCard");
+  const timeLbl = document.getElementById("timeLbl");
+  const progressFill = document.getElementById("progressFill");
+  const aiToast = document.getElementById("aiToast");
+  const topPill = document.getElementById("topPill");
+  const topPillText = document.getElementById("topPillText");
+  const searchInput = document.getElementById("searchInput");
+
+  let topPillTimer = null;
+  function showTopPill(text, duration = 4500) {
+    topPillText.textContent = text;
+    topPill.classList.add("show");
+    clearTimeout(topPillTimer);
+    if (duration > 0) {
+      topPillTimer = setTimeout(() => topPill.classList.remove("show"), duration);
+    }
+  }
+  document.getElementById("topPillClose").addEventListener("click", () => topPill.classList.remove("show"));
+
+  let toastTimer = null;
+  function showToast(text, isTool = false, duration = 3600) {
+    aiToast.textContent = text;
+    aiToast.className = "ai-toast show" + (isTool ? " tool" : "");
+    clearTimeout(toastTimer);
+    if (duration > 0) {
+      toastTimer = setTimeout(() => aiToast.classList.remove("show"), duration);
+    }
+  }
+
+  function fmtTime(s) {
+    const m = Math.floor(s / 60);
+    const sec = Math.floor(s % 60);
+    return `${m}:${sec < 10 ? "0" : ""}${sec}`;
+  }
+
+  function getActiveItem() {
+    if (state.activeSource === "local") return state.localTracks.find(t => t.id === state.activeId);
+    if (state.activeSource === "network") return state.networkTracks.find(t => t.id === state.activeId);
+    return state.radios.find(t => t.id === state.activeId);
+  }
+
+  function updatePlayIcons() {
+    const pauseSvg = `<rect x="6" y="4" width="4.5" height="16" rx="1.5"/><rect x="13.5" y="4" width="4.5" height="16" rx="1.5"/>`;
+    const playSvg = `<path d="M7 4.5v15l12.5-7.5z"/>`;
+    document.getElementById("coverPlayIcon").innerHTML = state.isPlaying ? pauseSvg : playSvg;
+    document.getElementById("transportPlayIcon").innerHTML = state.isPlaying ? pauseSvg : playSvg;
+    coverCard.classList.toggle("playing", state.isPlaying);
+  }
+
+  function updateHeaderAndCover() {
+    const item = getActiveItem();
+    songCount.textContent = `${state.localTracks.length} Songs`;
+    nowPlayingTitle.textContent = item ? `正在播放：${item.title}` : "未选择曲目";
+    if (state.activeSource === "local") {
+      sourceBadgeText.textContent = "TF 卡 · /sdcard/music";
+      playlistTitle.textContent = "默认歌单";
+    } else if (state.activeSource === "network") {
+      sourceBadgeText.textContent = "主机 :8643 · 在线试听";
+      playlistTitle.textContent = "网络热搜";
+    } else {
+      sourceBadgeText.textContent = "FM 直播 · 主机转流";
+      playlistTitle.textContent = "国内广播电台";
+    }
+    if (state.activeSource === "radio") {
+      timeLbl.textContent = "LIVE";
+      progressFill.style.width = "100%";
+    } else {
+      timeLbl.textContent = fmtTime(state.progressSec);
+      const pct = Math.min(100, Math.max(0, (state.progressSec / (state.durationSec || 1)) * 100));
+      progressFill.style.width = pct.toFixed(1) + "%";
+    }
+    updatePlayIcons();
+  }
+
+  function render() {
+    document.querySelectorAll(".tab-tile").forEach(btn => {
+      btn.classList.toggle("active", btn.dataset.tab === state.tab);
+    });
+
+    if (state.tab === "vu") {
+      rightTitle.textContent = "模拟 VU 电平表 & 皮肤";
+      rightSubPill.textContent = "复用灵镜 /sdcard/vu_meter/ 3 套表盘";
+      listArea.style.display = "none";
+      vuPanel.style.display = "flex";
+      updateHeaderAndCover();
+      return;
+    }
+
+    listArea.style.display = "flex";
+    vuPanel.style.display = "none";
+    listArea.innerHTML = "";
+
+    if (state.tab === "local") {
+      rightTitle.textContent = "歌曲列表";
+      rightSubPill.textContent = `/sdcard/music · ${state.localTracks.length} 首 · 左滑单曲可删`;
+      state.localTracks.forEach((t, idx) => {
+        const isAct = state.activeSource === "local" && state.activeId === t.id;
+        const expanded = state.expandedRowId === t.id;
+        const row = document.createElement("div");
+        row.className = "track-row" + (isAct ? " playing-local" : "");
+        row.style.touchAction = "pan-y";
+        row.innerHTML = `
+          <div class="row-idx">${idx + 1}</div>
+          <div class="row-info">
+            <div class="row-name">${t.title}</div>
+            <div class="row-meta">${t.meta}</div>
+          </div>
+          <div class="row-actions">
+            <button class="icon-btn play-one" title="播放">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 5v14l11-7z"/></svg>
+            </button>
+            <button class="icon-btn more-btn" title="展开/收起删除">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
+            </button>
+            ${expanded ? `<button class="icon-btn danger del-btn" title="从 TF 卡删除">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
+            </button>` : ""}
+          </div>
+        `;
+        /* 支持左滑露出垃圾桶 / 右滑收回（鼠标拖拽 & 触控通用） */
+        let swipeStartX = null;
+        let swiped = false;
+        row.addEventListener("pointerdown", (e) => {
+          swipeStartX = e.clientX;
+          swiped = false;
+        });
+        row.addEventListener("pointermove", (e) => {
+          if (swipeStartX === null) return;
+          const dx = e.clientX - swipeStartX;
+          if (dx < -40 && !expanded) {
+            swiped = true;
+            swipeStartX = null;
+            state.expandedRowId = t.id;
+            render();
+          } else if (dx > 40 && expanded) {
+            swiped = true;
+            swipeStartX = null;
+            state.expandedRowId = null;
+            render();
+          }
+        });
+        row.addEventListener("pointerup", () => { swipeStartX = null; });
+        row.addEventListener("pointercancel", () => { swipeStartX = null; });
+
+        row.addEventListener("click", (e) => {
+          if (swiped) { swiped = false; return; }
+          if (e.target.closest(".more-btn")) {
+            state.expandedRowId = expanded ? null : t.id;
+            render();
+            return;
+          }
+          if (e.target.closest(".del-btn")) {
+            state.localTracks = state.localTracks.filter(x => x.id !== t.id);
+            state.expandedRowId = null;
+            showTopPill(`已删除：${t.title.slice(0, 14)}`, 2600);
+            render();
+            return;
+          }
+          if (state.expandedRowId && state.expandedRowId !== t.id) {
+            state.expandedRowId = null;
+          }
+          state.activeSource = "local";
+          state.activeId = t.id;
+          state.progressSec = 0;
+          state.durationSec = t.dur;
+          state.isPlaying = true;
+          render();
+        });
+        listArea.appendChild(row);
+      });
+    } else if (state.tab === "network") {
+      rightTitle.textContent = "网络歌曲";
+      rightSubPill.textContent = "主机 :8643 搜源 · 点 ⬇ 无线落盘 TF 卡";
+      state.networkTracks.forEach((t, idx) => {
+        const isAct = state.activeSource === "network" && state.activeId === t.id;
+        const fillPct = t.dlPct || 0;
+        const isDling = fillPct > 0 && fillPct < 100;
+        const row = document.createElement("div");
+        row.className = "track-row" + (fillPct >= 95 ? " dl-full" : (isAct ? " playing-green" : ""));
+        row.innerHTML = `
+          ${fillPct > 0 ? `<div class="row-dl-fill" style="width:${fillPct}%"></div>` : ""}
+          <div class="row-idx">${idx + 1}</div>
+          <div class="row-info">
+            <div class="row-name">${t.title}</div>
+            <div class="row-meta">
+              ${t.best ? `<span class="badge-best">最相近</span>` : ""}
+              <span>${t.meta}</span>
+              ${isDling ? `<span class="badge-dl downloading">下载中 ${fillPct}%</span>` : ""}
+              ${t.downloaded ? `<span class="badge-dl">已存 TF 卡 ✓</span>` : ""}
+            </div>
+          </div>
+          <div class="row-actions">
+            <button class="icon-btn play-one" title="在线试听">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 5v14l11-7z"/></svg>
+            </button>
+            <button class="icon-btn accent dl-btn" title="下载到 /sdcard/music">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 4v12m0 0-4-4m4 4 4-4M4 20h16"/></svg>
+            </button>
+          </div>
+        `;
+        row.addEventListener("click", (e) => {
+          if (e.target.closest(".dl-btn")) {
+            downloadTrackToSd(t);
+            return;
+          }
+          state.activeSource = "network";
+          state.activeId = t.id;
+          state.progressSec = 0;
+          state.durationSec = t.dur;
+          state.isPlaying = true;
+          showToast(`在线试听：${t.title}`);
+          render();
+        });
+        listArea.appendChild(row);
+      });
+    } else if (state.tab === "radio") {
+      rightTitle.textContent = "电台列表";
+      rightSubPill.textContent = "主机 ffmpeg 实时转流 · 零卡顿";
+      state.radios.forEach((r, idx) => {
+        const isAct = state.activeSource === "radio" && state.activeId === r.id;
+        const row = document.createElement("div");
+        row.className = "track-row" + (isAct ? " playing-green" : "");
+        row.innerHTML = `
+          <div class="row-idx">${idx + 26}</div>
+          <div class="row-info">
+            <div class="row-name">${r.title}</div>
+            <div class="row-meta">${r.meta} ${isAct ? `<span class="badge-live">LIVE</span>` : ""}</div>
+          </div>
+          <div class="row-actions">
+            <button class="icon-btn" title="收听电台">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M7 5v14l11-7z"/></svg>
+            </button>
+          </div>
+        `;
+        row.addEventListener("click", () => {
+          state.activeSource = "radio";
+          state.activeId = r.id;
+          state.isPlaying = true;
+          showToast(`正在收听直播电台：${r.title}`);
+          render();
+        });
+        listArea.appendChild(row);
+      });
+    }
+    updateHeaderAndCover();
+  }
+
+  function downloadTrackToSd(track, streamWhileDownloading = false) {
+    if (track.downloaded) {
+      showTopPill("已在 SD 卡曲库中", 2200);
+      return;
+    }
+    if (track.dlPct > 0 && track.dlPct < 100) return;
+    track.dlPct = 10;
+    /* 边下边播：缓冲首批数据（约 0.3s）立刻从 0:00 开播新歌，下载完成时不中断不重头 */
+    if (streamWhileDownloading) {
+      state.activeSource = "network";
+      state.activeId = track.id;
+      state.progressSec = 0;
+      state.durationSec = track.dur;
+      state.isPlaying = true;
+    }
+    render();
+    const timer = setInterval(() => {
+      track.dlPct = Math.min(100, track.dlPct + 12);
+      if (track.dlPct >= 100) {
+        clearInterval(timer);
+        track.dlPct = 100;
+        track.downloaded = true;
+        const newId = "l_" + Date.now();
+        state.localTracks.unshift({
+          id: newId,
+          title: track.title,
+          meta: "MP3 · 3.9 MB · /sdcard/music (刚下载)",
+          dur: track.dur,
+        });
+        /* 无缝切为本地引用，保留当前 progressSec 不中断不重头 */
+        if (state.activeSource === "network" && state.activeId === track.id) {
+          state.activeSource = "local";
+          state.activeId = newId;
+        }
+        aiToast.classList.remove("show");
+        showTopPill("下载完成", 5000);
+        /* 满绿条闪现 600ms 后自动消失，列表恢复干净状态 */
+        setTimeout(() => {
+          track.dlPct = 0;
+          render();
+        }, 600);
+      }
+      render();
+    }, 500);
+  }
+
+  /* 1:1 演示：「你好小智」唤醒 → 「帮我下一下邓紫棋的后会无期」→ 自动切网络页列出多版本 → 边下边播最相近版本 */
+  function runVoiceDemo() {
+    const vbtn = document.getElementById("voiceBtn");
+    state.networkTracks[0].downloaded = false;
+    state.networkTracks[0].dlPct = 0;
+    vbtn.classList.add("listening");
+    state.isPlaying = false; /* 对话收音期间暂停原曲，避免 I2S 时钟冲突与回声 */
+    updatePlayIcons();
+    showToast("🎙 已唤醒「你好小智」· 已暂停原曲，请说指令…", false, 1200);
+    setTimeout(() => {
+      showToast("你：「帮我下一下邓紫棋的后会无期」", false, 1100);
+    }, 1100);
+    setTimeout(() => {
+      vbtn.classList.remove("listening");
+      searchInput.value = "后悔无期 邓紫棋";
+      showToast("好，我帮你搜一下邓紫棋的《后悔无期》！", false, 1200);
+    }, 2200);
+    setTimeout(() => {
+      showToast("% self.music.search_online(\"邓紫棋 后会无期\")...", true, 1200);
+    }, 3400);
+    setTimeout(() => {
+      state.tab = "network";
+      render();
+      showToast("邓紫棋的《后悔无期》已开始下载到 SD 卡并同步播放！", false, 3600);
+      downloadTrackToSd(state.networkTracks[0], true);
+    }, 4600);
+  }
+
+  /* 事件绑定 */
+  document.querySelectorAll(".tab-tile").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.tab = btn.dataset.tab;
+      render();
+    });
+  });
+
+  document.getElementById("voiceBtn").addEventListener("click", runVoiceDemo);
+  document.getElementById("btnDemoVoice").addEventListener("click", runVoiceDemo);
+
+  searchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && searchInput.value.trim()) {
+      const q = searchInput.value.trim();
+      showToast(`% music.search_online("${q}")...`, true, 1200);
+      setTimeout(() => {
+        state.tab = "network";
+        state.networkTracks[0].title = `${q} (原版) - 热门搜索`;
+        state.networkTracks[1].title = `${q} (Live 现场版)`;
+        state.networkTracks[2].title = `${q} (钢琴伴奏版)`;
+        state.activeSource = "network";
+        state.activeId = "n1";
+        render();
+        showToast(`已找到「${q}」的 6 条结果，点 ⬇ 可直接存进 TF 卡`);
+      }, 900);
+    }
+  });
+
+  function togglePlay() {
+    state.isPlaying = !state.isPlaying;
+    updatePlayIcons();
+  }
+  document.getElementById("coverPlayBtn").addEventListener("click", togglePlay);
+  document.getElementById("playPauseBtn").addEventListener("click", togglePlay);
+
+  document.getElementById("shuffleBtn").addEventListener("click", (e) => {
+    state.shuffle = !state.shuffle;
+    e.currentTarget.classList.toggle("active", state.shuffle);
+    showToast(state.shuffle ? "已切换：随机播放" : "已切换：顺序播放", false, 1800);
+  });
+
+  function stepTrack(delta) {
+    const list = state.activeSource === "local" ? state.localTracks
+      : state.activeSource === "network" ? state.networkTracks : state.radios;
+    if (!list.length) return;
+    let idx = list.findIndex(x => x.id === state.activeId);
+    if (idx < 0) idx = 0;
+    idx = (idx + delta + list.length) % list.length;
+    state.activeId = list[idx].id;
+    state.progressSec = 0;
+    if (list[idx].dur) state.durationSec = list[idx].dur;
+    state.isPlaying = true;
+    render();
+  }
+  document.getElementById("prevBtn").addEventListener("click", () => stepTrack(-1));
+  document.getElementById("nextBtn").addEventListener("click", () => stepTrack(1));
+  document.getElementById("quickVuBtn").addEventListener("click", () => {
+    state.tab = state.tab === "vu" ? "local" : "vu";
+    render();
+  });
+  document.getElementById("minBtn").addEventListener("click", () => {
+    showTopPill("已最小化回桌面 · 后台继续播放，可切 Hermes 工作", 3200);
+  });
+  document.getElementById("closeBtn").addEventListener("click", () => {
+    state.isPlaying = false;
+    updatePlayIcons();
+    showTopPill("已停止播放并完全退出音乐播放器", 2600);
+  });
+
+  document.getElementById("progressWrap").addEventListener("click", (e) => {
+    if (state.activeSource === "radio") return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    state.progressSec = Math.round(ratio * state.durationSec);
+    updateHeaderAndCover();
+  });
+
+  document.querySelectorAll("[data-vu]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.vuStyle = btn.dataset.vu;
+      document.querySelectorAll("[data-vu]").forEach(b => b.classList.toggle("active", b === btn));
+    });
+  });
+  document.querySelectorAll("[data-wp]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.wp = btn.dataset.wp;
+      document.getElementById("wallpaper").className = "wallpaper " + state.wp;
+      document.querySelectorAll("[data-wp]").forEach(b => b.classList.toggle("active", b === btn));
+    });
+  });
+
+  /* 顶部预览控制 */
+  document.getElementById("btnSpec").addEventListener("click", (e) => {
+    document.getElementById("screen").classList.toggle("show-spec");
+    e.currentTarget.classList.toggle("active");
+  });
+  document.querySelectorAll("[data-scale]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const s = parseFloat(btn.dataset.scale);
+      document.getElementById("bezel").style.transform = `scale(${s})`;
+      document.querySelectorAll("[data-scale]").forEach(b => b.classList.toggle("active", b === btn));
+    });
+  });
+
+  /* 时钟 & 进度条 & 模拟指针 VU 表渲染（遵循 sd_data.zip vu_meter 刻度 -60..+3 dB / -52°..+55°） */
+  setInterval(() => {
+    const now = new Date();
+    document.getElementById("bgClock").textContent =
+      `${String(now.getHours()).padStart(2,"0")}:${String(now.getMinutes()).padStart(2,"0")}`;
+    if (state.isPlaying && state.activeSource !== "radio") {
+      state.progressSec = (state.progressSec + 1) % state.durationSec;
+      updateHeaderAndCover();
+    }
+  }, 1000);
+
+  const vuCanvas = document.getElementById("vuCanvas");
+  const ctx = vuCanvas.getContext("2d");
+  let needleAngle = -48;
+  let targetAngle = -48;
+
+  const VU_THEMES = {
+    style2: { bg1: "#f6df9d", bg2: "#d2aa58", ink: "#221a10", red: "#d92b2b", label: "ANALOG VU · STYLE 2 (暖黄复古)" },
+    style3: { bg1: "#23201b", bg2: "#100e0c", ink: "#f2d28b", red: "#ff4d45", label: "ANALOG VU · STYLE 3 (暗金黑底)" },
+    style4: { bg1: "#0f2922", bg2: "#071511", ink: "#68f3b2", red: "#ff5b54", label: "ANALOG VU · STYLE 4 (翡翠仪盘)" },
+  };
+
+  function drawVu() {
+    const th = VU_THEMES[state.vuStyle];
+    const W = vuCanvas.width, H = vuCanvas.height;
+    const grad = ctx.createRadialGradient(W/2, H*0.18, 20, W/2, H*0.6, W*0.7);
+    grad.addColorStop(0, th.bg1);
+    grad.addColorStop(1, th.bg2);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    const cx = W / 2, cy = H + 78, R = 305;
+    const marks = [
+      { db: "-20", ang: -48, red: false },
+      { db: "-10", ang: -32, red: false },
+      { db: "-7",  ang: -20, red: false },
+      { db: "-5",  ang: -10, red: false },
+      { db: "-3",  ang: 2,   red: false },
+      { db: "0",   ang: 22,  red: true  },
+      { db: "+1",  ang: 33,  red: true  },
+      { db: "+3",  ang: 48,  red: true  },
+    ];
+
+    /* 刻度弧 */
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = th.ink;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, (-90 - 50) * Math.PI/180, (-90 + 20) * Math.PI/180);
+    ctx.stroke();
+
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = th.red;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, (-90 + 20) * Math.PI/180, (-90 + 50) * Math.PI/180);
+    ctx.stroke();
+
+    ctx.font = "700 18px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    marks.forEach(m => {
+      const rad = (m.ang - 90) * Math.PI / 180;
+      const x1 = cx + Math.cos(rad) * (R - 14);
+      const y1 = cy + Math.sin(rad) * (R - 14);
+      const x2 = cx + Math.cos(rad) * (R + 8);
+      const y2 = cy + Math.sin(rad) * (R + 8);
+      ctx.strokeStyle = m.red ? th.red : th.ink;
+      ctx.lineWidth = m.red ? 3 : 2;
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+
+      const tx = cx + Math.cos(rad) * (R - 36);
+      const ty = cy + Math.sin(rad) * (R - 36);
+      ctx.fillStyle = m.red ? th.red : th.ink;
+      ctx.fillText(m.db, tx, ty);
+    });
+
+    ctx.font = "800 34px Georgia, serif";
+    ctx.fillStyle = th.ink;
+    ctx.fillText("VU", cx, H * 0.62);
+    ctx.font = "600 13px system-ui, sans-serif";
+    ctx.globalAlpha = 0.72;
+    ctx.fillText(th.label, cx, H * 0.74);
+    ctx.globalAlpha = 1;
+
+    /* 模拟 RMS 驱动指针（-52° ~ +50°） */
+    if (state.isPlaying) {
+      if (Math.random() < 0.16) {
+        targetAngle = -26 + Math.random() * 68;
+      }
+    } else {
+      targetAngle = -50;
+    }
+    needleAngle += (targetAngle - needleAngle) * 0.14;
+
+    const nrad = (needleAngle - 90) * Math.PI / 180;
+    ctx.save();
+    ctx.strokeStyle = "rgb(239, 48, 43)";
+    ctx.lineWidth = 4;
+    ctx.lineCap = "round";
+    ctx.shadowColor = "rgba(0,0,0,0.35)";
+    ctx.shadowBlur = 6;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(nrad) * (R + 18), cy + Math.sin(nrad) * (R + 18));
+    ctx.stroke();
+    ctx.restore();
+
+    requestAnimationFrame(drawVu);
+  }
+
+  render();
+  drawVu();
+</script>
+</body>
+</html>
