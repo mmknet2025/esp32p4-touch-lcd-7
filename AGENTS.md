@@ -1,7 +1,7 @@
 # AGENTS.md · ESP32-P4 平板开发库入口
 
 > 面向所有接入本仓库的智能体与开发者。完整项目文档、硬件踩坑表与里程碑记录见知识库：
-> `~/Gulong_Vault/40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/DEV-GUIDE.md` 与 `manifest.md`。
+> `~/Gulong_Vault/40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/DEV-GUIDE.md`、`manifest.md` 与 `music-player-app.md`。
 
 ## 1. 仓库分工
 
