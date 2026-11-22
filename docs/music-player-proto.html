@@ -11,13 +11,13 @@
     --emerald-soft: rgba(46, 229, 138, 0.22);
     --emerald-border: rgba(46, 229, 138, 0.55);
     --coral: #ff5b54;
-    --glass-card: rgba(14, 24, 22, 0.78);
-    --glass-tile: rgba(255, 255, 255, 0.09);
+    --glass-card: rgba(12, 22, 20, 0.56);
+    --glass-tile: rgba(255, 255, 255, 0.10);
     --glass-tile-hi: rgba(46, 229, 138, 0.24);
-    --line: rgba(255, 255, 255, 0.12);
-    --text-pri: #f3f8f6;
-    --text-sec: rgba(226, 240, 234, 0.72);
-    --text-muted: rgba(200, 220, 212, 0.48);
+    --line: rgba(255, 255, 255, 0.16);
+    --text-pri: #f4faf7;
+    --text-sec: rgba(232, 245, 240, 0.78);
+    --text-muted: rgba(206, 226, 218, 0.56);
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
@@ -88,21 +88,18 @@
     background: #0d1f16;
   }
 
-  /* 全屏壁纸层（LVGL 可由 /sdcard/wallpapers/*.jpg 直接加载） */
+  /* 固定半透明毛玻璃背景层（单一固定皮肤，无需换肤） */
   .wallpaper {
     position: absolute;
     inset: 0;
-    transition: background 0.35s ease;
-  }
-  .wallpaper.wp-forest {
     background:
       radial-gradient(circle at 18% 15%, rgba(114, 245, 90, 0.65) 0%, transparent 38%),
-      radial-gradient(circle at 78% 12%, rgba(90, 210, 255, 0.42) 0%, transparent 40%),
+      radial-gradient(circle at 78% 12%, rgba(90, 210, 255, 0.44) 0%, transparent 40%),
       radial-gradient(circle at 88% 72%, rgba(86, 224, 98, 0.52) 0%, transparent 42%),
       radial-gradient(circle at 36% 85%, rgba(34, 150, 74, 0.55) 0%, transparent 45%),
       linear-gradient(135deg, #0b2615 0%, #154524 38%, #0c2b22 72%, #071912 100%);
   }
-  .wallpaper.wp-forest::after {
+  .wallpaper::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -114,18 +111,6 @@
       radial-gradient(26px 12px at 74% 82%, rgba(128, 248, 102, 0.34), transparent),
       radial-gradient(20px 10px at 14% 78%, rgba(92, 232, 128, 0.3), transparent);
     pointer-events: none;
-  }
-  .wallpaper.wp-obsidian {
-    background:
-      radial-gradient(circle at 20% 20%, rgba(46, 229, 138, 0.22) 0%, transparent 45%),
-      radial-gradient(circle at 82% 78%, rgba(56, 189, 248, 0.18) 0%, transparent 48%),
-      linear-gradient(145deg, #090d12 0%, #101822 50%, #090e14 100%);
-  }
-  .wallpaper.wp-amber {
-    background:
-      radial-gradient(circle at 22% 18%, rgba(251, 191, 36, 0.32) 0%, transparent 44%),
-      radial-gradient(circle at 80% 76%, rgba(239, 68, 68, 0.24) 0%, transparent 46%),
-      linear-gradient(135deg, #1b120a 0%, #2a1810 48%, #120c08 100%);
   }
 
   /* 顶部右侧背景透明时钟（还原灵镜风格，但 720px 高度完全不遮挡内容） */
@@ -151,8 +136,8 @@
     height: 648px;
     border-radius: 26px;
     background: var(--glass-card);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
     border: 1px solid var(--line);
     box-shadow: 0 22px 54px rgba(0, 0, 0, 0.45);
     display: flex;
@@ -584,52 +569,82 @@
   .icon-btn.danger { color: var(--coral); background: rgba(255, 91, 84, 0.14); }
   .icon-btn.accent { color: var(--emerald); background: rgba(46, 229, 138, 0.14); }
 
-  /* VU 表 & 皮肤面板（第 4 个 Tab） */
+  /* 第 4 个 Tab：实用控制面板（睡眠定时 / 亮度音量 / 独立直连与 TF 卡状态 + 固定紧凑 VU 表） */
   .vu-panel {
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    padding: 12px 2px 4px;
+    gap: 12px;
+    padding: 10px 2px 4px;
+    overflow-y: auto;
   }
   .vu-canvas-box {
-    flex: 1;
-    border-radius: 18px;
-    border: 1px solid rgba(255, 255, 255, 0.16);
+    height: 150px;
+    flex-shrink: 0;
+    border-radius: 16px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
     overflow: hidden;
     position: relative;
-    background: #1a1510;
+    background: rgba(10, 22, 18, 0.65);
     display: flex;
     align-items: center;
     justify-content: center;
   }
   #vuCanvas { width: 100%; height: 100%; display: block; }
-  .vu-controls {
-    display: flex;
-    justify-content: space-between;
+  .util-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
     gap: 12px;
-    flex-wrap: wrap;
+  }
+  .util-card {
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .util-card.full { grid-column: 1 / -1; }
+  .util-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--text-pri);
+  }
+  .util-sub {
+    font-size: 13px;
+    color: var(--emerald);
+    font-weight: 600;
   }
   .chip-group {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-wrap: wrap;
   }
-  .chip-label { font-size: 15px; color: var(--text-sec); margin-right: 2px; }
   .chip {
-    padding: 8px 14px;
-    border-radius: 12px;
+    padding: 7px 13px;
+    border-radius: 10px;
     background: rgba(255,255,255,0.08);
     border: 1px solid rgba(255,255,255,0.14);
     color: var(--text-pri);
-    font-size: 15px;
+    font-size: 14px;
     cursor: pointer;
+    transition: all 0.14s;
   }
   .chip.active {
-    background: rgba(46, 229, 138, 0.22);
+    background: rgba(46, 229, 138, 0.24);
     border-color: var(--emerald);
     color: var(--emerald);
     font-weight: 600;
+  }
+  .util-slider {
+    width: 100%;
+    accent-color: var(--emerald);
+    cursor: pointer;
   }
 
   /* 底栏播放控制条 */
@@ -778,8 +793,8 @@
 <div class="stage-wrap">
   <div class="tablet-bezel" id="bezel">
     <div class="screen" id="screen">
-      <!-- 全屏壁纸 -->
-      <div class="wallpaper wp-forest" id="wallpaper"></div>
+      <!-- 固定半透明壁纸基底 -->
+      <div class="wallpaper" id="wallpaper"></div>
       <div class="bg-clock" id="bgClock">19:59</div>
 
       <!-- 半透明主浮窗 1200×648 -->
@@ -879,13 +894,13 @@
               </svg>
               <span>电台</span>
             </button>
-            <button class="tab-tile" data-tab="vu">
+            <button class="tab-tile" data-tab="tools">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3 16a9 9 0 0 1 18 0"/>
-                <path d="M12 16 16.5 9.5"/>
-                <circle cx="12" cy="16" r="1.5" fill="currentColor"/>
+                <circle cx="12" cy="13" r="8"/>
+                <path d="M12 9v4l2.5 2"/>
+                <path d="M9 2h6"/>
               </svg>
-              <span>VU 表</span>
+              <span>实用</span>
             </button>
           </div>
         </div>
@@ -907,20 +922,48 @@
 
           <div class="vu-panel" id="vuPanel" style="display:none;">
             <div class="vu-canvas-box">
-              <canvas id="vuCanvas" width="660" height="330"></canvas>
+              <canvas id="vuCanvas" width="660" height="150"></canvas>
             </div>
-            <div class="vu-controls">
-              <div class="chip-group">
-                <span class="chip-label">VU 表盘</span>
-                <button class="chip active" data-vu="style2">复古暖黄</button>
-                <button class="chip" data-vu="style3">暗金黑底</button>
-                <button class="chip" data-vu="style4">翡翠仪盘</button>
+            <div class="util-grid">
+              <div class="util-card">
+                <div class="util-title">
+                  <span>睡眠定时停播</span>
+                  <span class="util-sub" id="sleepBadge">未开启</span>
+                </div>
+                <div class="chip-group">
+                  <button class="chip active" data-sleep="0">关闭</button>
+                  <button class="chip" data-sleep="15">15 分</button>
+                  <button class="chip" data-sleep="30">30 分</button>
+                  <button class="chip" data-sleep="60">60 分</button>
+                </div>
               </div>
-              <div class="chip-group">
-                <span class="chip-label">壁纸</span>
-                <button class="chip active" data-wp="wp-forest">绿林光斑</button>
-                <button class="chip" data-wp="wp-obsidian">深空暗夜</button>
-                <button class="chip" data-wp="wp-amber">暖光录音棚</button>
+              <div class="util-card">
+                <div class="util-title">
+                  <span>屏幕亮度</span>
+                  <span class="util-sub" id="brightBadge">65%</span>
+                </div>
+                <div class="chip-group">
+                  <button class="chip" data-bright="15">暗屏 15%</button>
+                  <button class="chip active" data-bright="65">护眼 65%</button>
+                  <button class="chip" data-bright="95">明亮 95%</button>
+                </div>
+              </div>
+              <div class="util-card">
+                <div class="util-title">
+                  <span>扬声器音量</span>
+                  <span class="util-sub" id="volBadge">75%</span>
+                </div>
+                <input class="util-slider" id="volRange" type="range" min="0" max="100" value="75" />
+              </div>
+              <div class="util-card">
+                <div class="util-title">
+                  <span>独立联网 &amp; TF 卡</span>
+                  <span class="util-sub">直连外网 · 无需主机</span>
+                </div>
+                <div style="font-size:13px;color:var(--text-sec);line-height:1.5;">
+                  /sdcard/music · 29.4 GB 可用<br/>
+                  音源：网易云 / JOOX 直连 · FM：10 套直连 MP3
+                </div>
               </div>
             </div>
           </div>
@@ -956,9 +999,11 @@
                   <path d="M5 5.5v13L15.5 12z"/>
                 </svg>
               </button>
-              <button class="ctrl-btn" id="quickVuBtn" title="快捷切 VU 表">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
-                  <path d="M3 17a9 9 0 0 1 18 0M12 17l4-6"/>
+              <button class="ctrl-btn active" id="cornerModeBtn" title="当前模式：音乐 / 电台切换">
+                <svg id="cornerModeIcon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 18V5l12-2v13"/>
+                  <circle cx="6" cy="18" r="3"/>
+                  <circle cx="18" cy="16" r="3"/>
                 </svg>
               </button>
             </div>
@@ -1014,8 +1059,9 @@
     shuffle: false,
     progressSec: 56,
     durationSec: 215,
-    vuStyle: "style2",
-    wp: "wp-forest",
+    sleepMin: 0,
+    brightness: 65,
+    volume: 75,
     expandedRowId: null,
     activeSource: "local", // local | network | radio
     activeId: "l3",
@@ -1038,13 +1084,13 @@
       { id: "n6", title: "后会无期 (Live 现场版) - 邓紫棋", meta: "匹配度 88% · 192kbps MP3", dur: 230, downloaded: false, dlPct: 0 },
     ],
     radios: [
-      { id: "r1", title: "江苏经典流行音乐", meta: "FM 97.5 · 主机桥接转流 MP3" },
-      { id: "r2", title: "上海动感 101", meta: "FM 101.7 · 主机桥接转流 MP3" },
-      { id: "r3", title: "广东音乐之声", meta: "FM 99.3 · 主机桥接转流 MP3" },
-      { id: "r4", title: "河北音乐广播", meta: "FM 102.4 · 主机桥接转流 MP3" },
-      { id: "r5", title: "上海流行音乐 Love Radio", meta: "FM 103.7 · 主机桥接转流 MP3" },
-      { id: "r6", title: "苏州音乐广播", meta: "FM 94.8 · 主机桥接转流 MP3" },
-      { id: "r7", title: "北京音乐广播", meta: "FM 97.4 · 主机桥接转流 MP3" },
+      { id: "r1", title: "江苏经典流行音乐", meta: "FM 97.5 · 平板直连 MP3" },
+      { id: "r2", title: "上海动感 101", meta: "FM 101.7 · 平板直连 MP3" },
+      { id: "r3", title: "广东音乐之声", meta: "FM 99.3 · 平板直连 MP3" },
+      { id: "r4", title: "上海经典音乐广播", meta: "FM 94.7 · 平板直连 MP3" },
+      { id: "r5", title: "上海音乐广播", meta: "FM 103.7 · 平板直连 MP3" },
+      { id: "r6", title: "湖南音乐之声 · 芒果台", meta: "FM 89.3 · 平板直连 MP3" },
+      { id: "r7", title: "陕西好听 1055 经典金曲", meta: "FM 105.5 · 平板直连 MP3" },
     ],
   };
 
@@ -1113,10 +1159,10 @@
       sourceBadgeText.textContent = "TF 卡 · /sdcard/music";
       playlistTitle.textContent = "默认歌单";
     } else if (state.activeSource === "network") {
-      sourceBadgeText.textContent = "主机 :8643 · 在线试听";
+      sourceBadgeText.textContent = "平板直连外网 · 在线试听";
       playlistTitle.textContent = "网络热搜";
     } else {
-      sourceBadgeText.textContent = "FM 直播 · 主机转流";
+      sourceBadgeText.textContent = "FM 直播 · 平板直连 MP3";
       playlistTitle.textContent = "国内广播电台";
     }
     if (state.activeSource === "radio") {
@@ -1130,14 +1176,30 @@
     updatePlayIcons();
   }
 
+  function updateCornerModeIcon() {
+    const ico = document.getElementById("cornerModeIcon");
+    const btn = document.getElementById("cornerModeBtn");
+    if (!ico || !btn) return;
+    if (state.tab === "radio") {
+      /* 电台页面：右下角切换为电台符号 */
+      ico.innerHTML = `<path d="M4.9 7.5 16 3"/><rect x="3" y="8" width="18" height="12" rx="2"/><circle cx="8.5" cy="14" r="2"/><path d="M14 12h4M14 16h4"/>`;
+      btn.title = "电台模式（点此切回歌曲列表）";
+    } else {
+      /* 本地 / 网络页面：右下角保持音乐符号 */
+      ico.innerHTML = `<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>`;
+      btn.title = "音乐模式（点此快速切到电台）";
+    }
+  }
+
   function render() {
     document.querySelectorAll(".tab-tile").forEach(btn => {
       btn.classList.toggle("active", btn.dataset.tab === state.tab);
     });
+    updateCornerModeIcon();
 
-    if (state.tab === "vu") {
-      rightTitle.textContent = "模拟 VU 电平表 & 皮肤";
-      rightSubPill.textContent = "复用灵镜 /sdcard/vu_meter/ 3 套表盘";
+    if (state.tab === "tools") {
+      rightTitle.textContent = "实用控制";
+      rightSubPill.textContent = "睡眠定时 · 亮度音量 · 独立直连";
       listArea.style.display = "none";
       vuPanel.style.display = "flex";
       updateHeaderAndCover();
@@ -1228,7 +1290,7 @@
       });
     } else if (state.tab === "network") {
       rightTitle.textContent = "网络歌曲";
-      rightSubPill.textContent = "主机 :8643 搜源 · 点 ⬇ 无线落盘 TF 卡";
+      rightSubPill.textContent = "平板独立直连搜歌 · 点 ⬇ 边下边播存 TF 卡";
       state.networkTracks.forEach((t, idx) => {
         const isAct = state.activeSource === "network" && state.activeId === t.id;
         const fillPct = t.dlPct || 0;
@@ -1273,7 +1335,7 @@
       });
     } else if (state.tab === "radio") {
       rightTitle.textContent = "电台列表";
-      rightSubPill.textContent = "主机 ffmpeg 实时转流 · 零卡顿";
+      rightSubPill.textContent = "平板直连 10 套国内 MP3 FM · 无需主机";
       state.radios.forEach((r, idx) => {
         const isAct = state.activeSource === "radio" && state.activeId === r.id;
         const row = document.createElement("div");
@@ -1433,8 +1495,8 @@
   }
   document.getElementById("prevBtn").addEventListener("click", () => stepTrack(-1));
   document.getElementById("nextBtn").addEventListener("click", () => stepTrack(1));
-  document.getElementById("quickVuBtn").addEventListener("click", () => {
-    state.tab = state.tab === "vu" ? "local" : "vu";
+  document.getElementById("cornerModeBtn").addEventListener("click", () => {
+    state.tab = state.tab === "radio" ? "local" : "radio";
     render();
   });
   document.getElementById("minBtn").addEventListener("click", () => {
@@ -1454,18 +1516,25 @@
     updateHeaderAndCover();
   });
 
-  document.querySelectorAll("[data-vu]").forEach(btn => {
+  document.querySelectorAll("[data-sleep]").forEach(btn => {
     btn.addEventListener("click", () => {
-      state.vuStyle = btn.dataset.vu;
-      document.querySelectorAll("[data-vu]").forEach(b => b.classList.toggle("active", b === btn));
+      state.sleepMin = parseInt(btn.dataset.sleep, 10);
+      document.querySelectorAll("[data-sleep]").forEach(b => b.classList.toggle("active", b === btn));
+      document.getElementById("sleepBadge").textContent = state.sleepMin > 0 ? `${state.sleepMin} 分钟后自动停播` : "未开启";
+      showTopPill(state.sleepMin > 0 ? `已设睡眠定时：${state.sleepMin} 分钟` : "已关闭睡眠定时", 2200);
     });
   });
-  document.querySelectorAll("[data-wp]").forEach(btn => {
+  document.querySelectorAll("[data-bright]").forEach(btn => {
     btn.addEventListener("click", () => {
-      state.wp = btn.dataset.wp;
-      document.getElementById("wallpaper").className = "wallpaper " + state.wp;
-      document.querySelectorAll("[data-wp]").forEach(b => b.classList.toggle("active", b === btn));
+      state.brightness = parseInt(btn.dataset.bright, 10);
+      document.querySelectorAll("[data-bright]").forEach(b => b.classList.toggle("active", b === btn));
+      document.getElementById("brightBadge").textContent = `${state.brightness}%`;
+      document.getElementById("screen").style.filter = `brightness(${0.55 + state.brightness * 0.0045})`;
     });
+  });
+  document.getElementById("volRange").addEventListener("input", (e) => {
+    state.volume = parseInt(e.target.value, 10);
+    document.getElementById("volBadge").textContent = `${state.volume}%`;
   });
 
   /* 顶部预览控制 */
@@ -1497,92 +1566,74 @@
   let needleAngle = -48;
   let targetAngle = -48;
 
-  const VU_THEMES = {
-    style2: { bg1: "#f6df9d", bg2: "#d2aa58", ink: "#221a10", red: "#d92b2b", label: "ANALOG VU · STYLE 2 (暖黄复古)" },
-    style3: { bg1: "#23201b", bg2: "#100e0c", ink: "#f2d28b", red: "#ff4d45", label: "ANALOG VU · STYLE 3 (暗金黑底)" },
-    style4: { bg1: "#0f2922", bg2: "#071511", ink: "#68f3b2", red: "#ff5b54", label: "ANALOG VU · STYLE 4 (翡翠仪盘)" },
-  };
-
   function drawVu() {
-    const th = VU_THEMES[state.vuStyle];
     const W = vuCanvas.width, H = vuCanvas.height;
-    const grad = ctx.createRadialGradient(W/2, H*0.18, 20, W/2, H*0.6, W*0.7);
-    grad.addColorStop(0, th.bg1);
-    grad.addColorStop(1, th.bg2);
+    ctx.clearRect(0, 0, W, H);
+    const grad = ctx.createLinearGradient(0, 0, W, H);
+    grad.addColorStop(0, "rgba(12, 34, 28, 0.92)");
+    grad.addColorStop(1, "rgba(8, 20, 18, 0.92)");
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, W, H);
 
-    const cx = W / 2, cy = H + 78, R = 305;
+    const cx = W / 2, cy = H + 128, R = 232;
     const marks = [
-      { db: "-20", ang: -48, red: false },
-      { db: "-10", ang: -32, red: false },
-      { db: "-7",  ang: -20, red: false },
+      { db: "-20", ang: -42, red: false },
+      { db: "-10", ang: -26, red: false },
       { db: "-5",  ang: -10, red: false },
-      { db: "-3",  ang: 2,   red: false },
-      { db: "0",   ang: 22,  red: true  },
-      { db: "+1",  ang: 33,  red: true  },
-      { db: "+3",  ang: 48,  red: true  },
+      { db: "-3",  ang: 4,   red: false },
+      { db: "0",   ang: 20,  red: true  },
+      { db: "+3",  ang: 40,  red: true  },
     ];
 
-    /* 刻度弧 */
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = th.ink;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(104, 243, 178, 0.72)";
     ctx.beginPath();
-    ctx.arc(cx, cy, R, (-90 - 50) * Math.PI/180, (-90 + 20) * Math.PI/180);
+    ctx.arc(cx, cy, R, (-90 - 44) * Math.PI/180, (-90 + 18) * Math.PI/180);
     ctx.stroke();
 
-    ctx.lineWidth = 7;
-    ctx.strokeStyle = th.red;
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = "#ff5b54";
     ctx.beginPath();
-    ctx.arc(cx, cy, R, (-90 + 20) * Math.PI/180, (-90 + 50) * Math.PI/180);
+    ctx.arc(cx, cy, R, (-90 + 18) * Math.PI/180, (-90 + 44) * Math.PI/180);
     ctx.stroke();
 
-    ctx.font = "700 18px system-ui, sans-serif";
+    ctx.font = "700 13px system-ui, sans-serif";
     ctx.textAlign = "center";
     marks.forEach(m => {
       const rad = (m.ang - 90) * Math.PI / 180;
-      const x1 = cx + Math.cos(rad) * (R - 14);
-      const y1 = cy + Math.sin(rad) * (R - 14);
-      const x2 = cx + Math.cos(rad) * (R + 8);
-      const y2 = cy + Math.sin(rad) * (R + 8);
-      ctx.strokeStyle = m.red ? th.red : th.ink;
-      ctx.lineWidth = m.red ? 3 : 2;
+      const x1 = cx + Math.cos(rad) * (R - 9);
+      const y1 = cy + Math.sin(rad) * (R - 9);
+      const x2 = cx + Math.cos(rad) * (R + 6);
+      const y2 = cy + Math.sin(rad) * (R + 6);
+      ctx.strokeStyle = m.red ? "#ff5b54" : "#68f3b2";
+      ctx.lineWidth = m.red ? 2.5 : 1.6;
       ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
 
-      const tx = cx + Math.cos(rad) * (R - 36);
-      const ty = cy + Math.sin(rad) * (R - 36);
-      ctx.fillStyle = m.red ? th.red : th.ink;
+      const tx = cx + Math.cos(rad) * (R - 24);
+      const ty = cy + Math.sin(rad) * (R - 24);
+      ctx.fillStyle = m.red ? "#ff5b54" : "#c8f7e0";
       ctx.fillText(m.db, tx, ty);
     });
 
-    ctx.font = "800 34px Georgia, serif";
-    ctx.fillStyle = th.ink;
-    ctx.fillText("VU", cx, H * 0.62);
-    ctx.font = "600 13px system-ui, sans-serif";
-    ctx.globalAlpha = 0.72;
-    ctx.fillText(th.label, cx, H * 0.74);
-    ctx.globalAlpha = 1;
+    ctx.font = "700 20px Georgia, serif";
+    ctx.fillStyle = "rgba(104, 243, 178, 0.85)";
+    ctx.fillText("VU", cx, H - 24);
 
-    /* 模拟 RMS 驱动指针（-52° ~ +50°） */
     if (state.isPlaying) {
-      if (Math.random() < 0.16) {
-        targetAngle = -26 + Math.random() * 68;
-      }
+      if (Math.random() < 0.16) targetAngle = -24 + Math.random() * 58;
     } else {
-      targetAngle = -50;
+      targetAngle = -42;
     }
     needleAngle += (targetAngle - needleAngle) * 0.14;
 
     const nrad = (needleAngle - 90) * Math.PI / 180;
     ctx.save();
-    ctx.strokeStyle = "rgb(239, 48, 43)";
-    ctx.lineWidth = 4;
+    ctx.strokeStyle = "#ff5b54";
+    ctx.lineWidth = 3.5;
     ctx.lineCap = "round";
-    ctx.shadowColor = "rgba(0,0,0,0.35)";
-    ctx.shadowBlur = 6;
     ctx.beginPath();
     ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + Math.cos(nrad) * (R + 18), cy + Math.sin(nrad) * (R + 18));
+    ctx.lineTo(cx + Math.cos(nrad) * (R + 12), cy + Math.sin(nrad) * (R + 12));
     ctx.stroke();
     ctx.restore();
 
