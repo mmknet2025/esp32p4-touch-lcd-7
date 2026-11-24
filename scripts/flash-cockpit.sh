@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # 一键烧录现役 Hermes 座舱固件到 ESP32-P4（自动检测 /dev/ttyACM* 并切 dialout 组）
+# 用法: flash-cockpit.sh [--idf] [PORT]  （默认走 esptool @flash_app_args 秒烧；--idf 走 idf.py app-flash）
 set -euo pipefail
+
+USE_IDF=0
+if [ "${1:-}" = "--idf" ]; then
+  USE_IDF=1
+  shift
+fi
 
 if [ -n "${1:-}" ]; then
   PORT="$1"
@@ -19,4 +26,7 @@ if [ ! -e "$PORT" ]; then
 fi
 
 echo "Using serial port: $PORT"
+if [ "$USE_IDF" -eq 0 ] && [ -f "$APP_DIR/build/flash_app_args" ] && [ -f "$APP_DIR/build/esp32-p4-lcd-x-brookesia.bin" ]; then
+  exec sg dialout -c "bash -lc 'set -e; source \"$REPO_ROOT/scripts/env.sh\"; cd \"$APP_DIR/build\"; python -m esptool --chip esp32p4 -p \"$PORT\" -b 460800 --before default_reset --after hard_reset write_flash @flash_app_args'"
+fi
 exec sg dialout -c "bash -lc 'set -e; source \"$REPO_ROOT/scripts/env.sh\"; cd \"$APP_DIR\"; idf.py -p \"$PORT\" app-flash'"

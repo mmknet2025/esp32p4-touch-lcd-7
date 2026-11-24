@@ -85,13 +85,15 @@ cp -f "$MANIFEST_TMP" "$BACKUP_ROOT/MANIFEST.txt"
 
 echo "=== 同步固件归档到 NAS ==="
 FW_SRC_ARCHIVE="$HOME/workspace/firmware-archive"
-for dir in esp32-p4-20261124-hermes-glass-vad esp32-p4-20261124-idf556; do
-  if [ -d "$FW_SRC_ARCHIVE/$dir" ]; then
+if [ -d "$FW_SRC_ARCHIVE" ]; then
+  while IFS= read -r src_dir; do
+    [ -d "$src_dir" ] || continue
+    dir="$(basename "$src_dir")"
     mkdir -p "$FW_DST/$dir"
-    cp -rf "$FW_SRC_ARCHIVE/$dir/." "$FW_DST/$dir/"
+    cp -rf "$src_dir/." "$FW_DST/$dir/"
     echo "Synced firmware archive: $dir"
-  fi
-done
+  done < <(ls -1dt "$FW_SRC_ARCHIVE"/esp32-p4-* 2>/dev/null | head -n 3)
+fi
 if [ -d "$HOME/workspace/cp-firmware-3.1.0" ]; then
   mkdir -p "$FW_DST/cp-firmware-3.1.0"
   cp -rf "$HOME/workspace/cp-firmware-3.1.0/." "$FW_DST/cp-firmware-3.1.0/"
