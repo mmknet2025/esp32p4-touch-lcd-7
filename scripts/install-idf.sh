@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# ESP-IDF v5.5.5 安装脚本（esp32p4 target only）
+# ESP-IDF v5.5.6 安装脚本（esp32p4 target only）
 # 由 systemd-run --user --collect 启动，日志见 ~/workspace/esp-idf-install-20261119.log
 set -o pipefail
 
-IDF_VER="v5.5.5"
+IDF_VER="v5.5.6"
 IDF_DIR="$HOME/esp/esp-idf"
 export IDF_TOOLS_PATH="$HOME/.espressif"
 
