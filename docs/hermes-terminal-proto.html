@@ -1,0 +1,1797 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Hermes 终端 · 1280×720 暗森琥珀毛玻璃 UI 原型</title>
+<style>
+  :root {
+    --emerald: #2ee58a;
+    --coral: #ff5b54;
+    --cyan: #9be8ff;
+    --amber: #fbbf24;
+    --text-pri: #f4faf7;
+    --text-sec: #c2d9d0;
+    --text-mute: #8fa9a0;
+    /* 固定主题 B · 暗森琥珀：深森毛玻璃基底 + 暖琥珀特征强调色 */
+    --accent: #fbbf24;
+    --accent-rgb: 251, 191, 36;
+    --accent-fg: #1b1204;
+    --accent-soft: rgba(251, 191, 36, 0.16);
+    --accent-border: rgba(251, 191, 36, 0.60);
+    --badge-bg: #fbbf24;
+    --badge-fg: #1b1204;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+  body {
+    background: #0a0d11;
+    color: var(--text-pri);
+    font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 12px 16px 24px;
+    gap: 12px;
+  }
+
+  /* ================= 顶部外部预览工具条（不属于 1280×720 屏幕） ================= */
+  .toolbar {
+    width: 1280px;
+    max-width: 100%;
+    background: #131820;
+    border: 1px solid #263140;
+    border-radius: 12px;
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    color: #9cb0c5;
+  }
+  .toolbar strong { color: #eef5ff; font-weight: 600; }
+  .tb-group { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .tb-btn {
+    background: #1b2430;
+    color: #dce7f5;
+    border: 1px solid #303f52;
+    border-radius: 8px;
+    padding: 6px 11px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  .tb-btn:hover { border-color: var(--amber); color: #fff; }
+  .tb-btn.active {
+    background: rgba(46, 229, 138, 0.16);
+    border-color: var(--emerald);
+    color: var(--emerald);
+    font-weight: 600;
+  }
+  .tb-btn.active-amber {
+    background: rgba(251, 191, 36, 0.16);
+    border-color: var(--amber);
+    color: var(--amber);
+    font-weight: 600;
+  }
+
+  /* ================= 平板外框与真实 1280×720 画布 ================= */
+  .stage-wrap {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    overflow: hidden;
+  }
+  .bezel {
+    padding: 12px;
+    border-radius: 22px;
+    background: linear-gradient(145deg, #252b32, #111519);
+    box-shadow: 0 24px 72px rgba(0, 0, 0, 0.72), inset 0 1px 1px rgba(255, 255, 255, 0.12);
+    transform-origin: top center;
+  }
+  .screen {
+    width: 1280px;
+    height: 720px;
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(180deg, #0b2615 0%, #071912 100%);
+    border-radius: 6px;
+  }
+
+  /* 4 个柔和氛围光斑（严格对齐 MusicPlayer.cpp add_orb 坐标与透明度） */
+  .orb { position: absolute; border-radius: 50%; pointer-events: none; }
+  .orb-1 { left: 40px;  top: -40px; width: 440px; height: 440px; background: rgba(76, 230, 112, 0.373); }
+  .orb-2 { left: 780px; top: -80px; width: 480px; height: 480px; background: rgba(62, 200, 245, 0.282); }
+  .orb-3 { left: 860px; top: 340px; width: 460px; height: 460px; background: rgba(61, 217, 107, 0.333); }
+  .orb-4 { left: 240px; top: 430px; width: 420px; height: 420px; background: rgba(34, 150, 74, 0.353); }
+
+  /* 铺满全屏半透明毛玻璃主容器 (0, 0, 1280×720) */
+  .main-card {
+    position: absolute;
+    left: 0; top: 0;
+    width: 1280px; height: 720px;
+    background: rgba(12, 22, 20, 0.659);
+  }
+
+  /* 实时亮度调节预览遮罩（非阻塞，位于主界面上方、亮度弹窗下方） */
+  .bright-veil {
+    position: absolute;
+    left: 0; top: 0;
+    width: 1280px; height: 720px;
+    background: #000;
+    opacity: 0.1275;
+    pointer-events: none;
+    z-index: 15;
+    transition: opacity 0.12s;
+  }
+
+  /* ================= 1. 顶部悬浮玻璃头栏 (x=18, y=14, w=1244, h=56) ================= */
+  .topbar {
+    position: absolute;
+    left: 18px; top: 14px;
+    width: 1244px; height: 56px;
+  }
+  .clock-pill {
+    position: absolute;
+    left: 980px; top: 7px;
+    width: 90px; height: 42px;
+    border-radius: 21px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.145);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 24px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-pri);
+  }
+  .brand-badge {
+    position: absolute;
+    left: 0; top: 10px;
+    width: 36px; height: 36px;
+    border-radius: 11px;
+    background: var(--badge-bg);
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    display: flex; align-items: center; justify-content: center;
+    color: var(--badge-fg);
+  }
+  .brand-word {
+    position: absolute;
+    left: 46px; top: 15px;
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+    color: var(--text-pri);
+  }
+  .roam-pill {
+    position: absolute;
+    left: 148px; top: 7px;
+    width: 264px; height: 42px;
+    border-radius: 21px;
+    background: rgba(255, 255, 255, 0.094);
+    border: 1px solid rgba(255, 255, 255, 0.17);
+    display: flex; align-items: center;
+    padding: 0 14px; gap: 9px;
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  .roam-pill:hover { border-color: var(--accent-border); }
+  .roam-pill:active { transform: scale(0.98); }
+  .roam-title {
+    font-size: 20px;
+    color: var(--text-pri);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  .status-pill {
+    position: absolute;
+    left: 424px; top: 7px;
+    width: 280px; height: 42px;
+    border-radius: 21px;
+    background: rgba(10, 24, 21, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.145);
+    display: flex; align-items: center;
+    padding: 0 14px; gap: 10px;
+  }
+  .status-dot {
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    background: var(--emerald);
+    flex-shrink: 0;
+  }
+  .status-dot.amber { background: var(--amber); }
+  .status-dot.coral { background: var(--coral); }
+  .status-txt {
+    font-size: 20px;
+    color: var(--text-pri);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  .music-pill {
+    position: absolute;
+    left: 716px; top: 9px;
+    width: 226px; height: 38px;
+    border-radius: 19px;
+    background: rgba(46, 229, 138, 0.14);
+    border: 1px solid rgba(46, 229, 138, 0.45);
+    display: flex; align-items: center;
+    padding: 0 13px; gap: 6px;
+    color: var(--emerald);
+    font-size: 20px;
+    cursor: pointer;
+  }
+  .music-pill.hidden { display: none; }
+  .music-pill span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* 右上角仅显示连接状态的紧凑圆形 Wi-Fi 图标（无 dBm 数值） */
+  .wifi-badge {
+    position: absolute;
+    left: 1082px; top: 5px;
+    width: 46px; height: 46px;
+    border-radius: 50%;
+    background: rgba(46, 229, 138, 0.14);
+    border: 1px solid rgba(46, 229, 138, 0.48);
+    color: var(--emerald);
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  .wifi-badge .wifi-status-dot {
+    position: absolute;
+    right: 6px; bottom: 6px;
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    background: var(--emerald);
+    border: 1px solid #091815;
+  }
+  .wifi-badge.off {
+    background: rgba(255, 91, 84, 0.14);
+    border-color: rgba(255, 91, 84, 0.45);
+    color: var(--coral);
+  }
+  .wifi-badge.off .wifi-status-dot {
+    background: var(--coral);
+  }
+
+  /* 右上角圆形 46×46 最小化(—) & 关闭(✕) —— 与 MusicPlayer 屏幕坐标 (1158,19) (1216,19) 1:1 像素对齐 */
+  .win-btn {
+    position: absolute;
+    top: 5px;
+    width: 46px; height: 46px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.094);
+    border: 1px solid rgba(255, 255, 255, 0.157);
+    color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 20px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, transform 0.1s;
+  }
+  .win-btn:hover {
+    background: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.34);
+  }
+  .win-btn.close:hover {
+    background: rgba(255, 91, 84, 0.25);
+    border-color: rgba(255, 91, 84, 0.72);
+    color: #ffd7d4;
+  }
+  .win-btn:active { transform: scale(0.93); }
+  .win-min { left: 1140px; }
+  .win-cls { left: 1198px; }
+
+  /* ================= 2. 左导航轨 (x=18, y=82, w=88, h=622) ================= */
+  .left-rail {
+    position: absolute;
+    left: 18px; top: 82px;
+    width: 88px; height: 622px;
+    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.068);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    padding: 8px;
+  }
+  .rail-item {
+    position: absolute;
+    left: 8px;
+    width: 72px; height: 92px;
+    border-radius: 16px;
+    background: transparent;
+    border: 1px solid transparent;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 8px;
+    color: var(--text-sec);
+    font-size: 20px;
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  .rail-item:hover { background: rgba(255, 255, 255, 0.06); }
+  .rail-item.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+  .rail-item.active::before {
+    content: "";
+    position: absolute;
+    left: -2px; top: 22px;
+    width: 4px; height: 46px;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+  .rail-0 { top: 8px; }
+  .rail-1 { top: 110px; }
+  .rail-2 { top: 212px; }
+  .rail-func {
+    top: 520px;
+    background: rgba(251, 191, 36, 0.10);
+    border-color: rgba(251, 191, 36, 0.28);
+    color: var(--amber);
+  }
+  .rail-func:hover {
+    background: rgba(251, 191, 36, 0.18);
+    border-color: rgba(251, 191, 36, 0.60);
+  }
+
+  /* ================= 3. 中央主舞台 (x=120, y=82, w=894, h=622) ================= */
+  .center-stage {
+    position: absolute;
+    left: 120px; top: 82px;
+    width: 894px; height: 622px;
+  }
+  .pane {
+    position: absolute;
+    left: 0; top: 0;
+    width: 894px; height: 622px;
+    display: none;
+  }
+  .pane.active { display: block; }
+
+  .pipe-bar {
+    position: absolute;
+    left: 0; top: 0;
+    width: 894px; height: 48px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.078);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    display: flex; align-items: center;
+    padding: 0 10px; gap: 12px;
+  }
+  .step-chip {
+    width: 176px; height: 34px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 20px;
+    color: var(--text-mute);
+    transition: 0.15s;
+  }
+  .step-chip.cur {
+    background: rgba(251, 191, 36, 0.17);
+    border-color: rgba(251, 191, 36, 0.65);
+    color: var(--amber);
+  }
+  .step-chip.done {
+    background: rgba(46, 229, 138, 0.17);
+    border-color: rgba(46, 229, 138, 0.65);
+    color: var(--emerald);
+  }
+  .pipe-tag {
+    margin-left: auto;
+    padding-right: 6px;
+    font-size: 16px;
+    color: var(--text-mute);
+  }
+
+  .tool-strip {
+    position: absolute;
+    left: 0; top: 58px;
+    width: 894px; height: 42px;
+    border-radius: 12px;
+    background: rgba(10, 26, 24, 0.72);
+    border: 1px solid rgba(155, 232, 255, 0.24);
+    display: flex; align-items: center;
+    padding: 0 14px; gap: 10px;
+    color: var(--cyan);
+    font-size: 20px;
+  }
+  .tool-txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .log-card {
+    position: absolute;
+    left: 0; top: 110px;
+    width: 894px; height: 512px;
+    border-radius: 18px;
+    background: rgba(9, 18, 16, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    padding: 16px 18px;
+    overflow-y: auto;
+    font-size: 20px;
+    line-height: 1.56;
+    color: var(--text-pri);
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+  }
+  .log-card::-webkit-scrollbar,
+  .jobs-list::-webkit-scrollbar,
+  .read-body::-webkit-scrollbar { width: 10px; }
+  .log-card::-webkit-scrollbar-thumb,
+  .jobs-list::-webkit-scrollbar-thumb,
+  .read-body::-webkit-scrollbar-thumb {
+    background: rgba(var(--accent-rgb), 0.55);
+    border-radius: 5px;
+  }
+
+  /* 简报视图 */
+  .pane-hdr {
+    position: absolute;
+    left: 0; top: 0;
+    width: 894px; height: 44px;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 4px;
+  }
+  .pane-hdr-title { font-size: 20px; color: var(--text-pri); }
+  .pane-hdr-sub { font-size: 16px; color: var(--text-mute); }
+
+  .jobs-list {
+    position: absolute;
+    left: 0; top: 52px;
+    width: 894px; height: 570px;
+    overflow-y: auto;
+    display: flex; flex-direction: column; gap: 10px;
+    padding-right: 4px;
+  }
+  .job-row {
+    width: 100%; height: 80px;
+    flex-shrink: 0;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.082);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    display: flex; align-items: center;
+    padding: 0 14px 0 18px; gap: 14px;
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  .job-row:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(251, 191, 36, 0.42); }
+  .job-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+  .job-dot.ok { background: var(--emerald); }
+  .job-dot.idle { background: var(--text-mute); }
+  .job-name {
+    flex: 1;
+    font-size: 20px; color: var(--text-pri);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .job-meta {
+    width: 196px; text-align: right;
+    font-size: 16px; color: var(--text-mute);
+  }
+  .job-run-btn {
+    width: 88px; height: 44px;
+    border-radius: 11px;
+    background: rgba(155, 232, 255, 0.14);
+    border: 1px solid rgba(155, 232, 255, 0.45);
+    color: var(--cyan);
+    font-size: 20px;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .job-run-btn:hover { background: rgba(155, 232, 255, 0.24); }
+
+  /* 2×3 指令视图 */
+  .cmd-grid {
+    position: absolute;
+    left: 0; top: 52px;
+    width: 894px; height: 570px;
+    display: grid;
+    grid-template-columns: 438px 438px;
+    grid-template-rows: 178px 178px 178px;
+    column-gap: 18px;
+    row-gap: 16px;
+  }
+  .cmd-card {
+    border-radius: 18px;
+    background: rgba(255, 255, 255, 0.082);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    padding: 18px 20px;
+    display: flex; flex-direction: column; gap: 10px;
+    cursor: pointer;
+    transition: 0.15s;
+  }
+  .cmd-card:hover { background: rgba(255, 255, 255, 0.125); transform: translateY(-1px); }
+  .cmd-card:active { transform: scale(0.985); }
+  .cmd-title { font-size: 30px; font-weight: 600; line-height: 1.25; }
+  .cmd-sub { font-size: 20px; line-height: 1.42; color: var(--text-sec); }
+
+  /* ================= 4. 右侧拇指操控舱 (x=1028, y=82, w=234, h=622) ================= */
+  .right-wing {
+    position: absolute;
+    left: 1028px; top: 82px;
+    width: 234px; height: 622px;
+    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.068);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    padding: 12px;
+  }
+  .wing-hdr {
+    position: absolute;
+    left: 16px; top: 12px;
+    font-size: 20px;
+    color: var(--text-sec);
+  }
+  .gate-btn {
+    position: absolute;
+    left: 12px;
+    width: 210px; height: 68px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    padding: 0 14px;
+    display: flex; align-items: center; gap: 10px;
+    cursor: pointer;
+    transition: 0.14s;
+  }
+  .gate-btn:hover { background: rgba(255, 255, 255, 0.14); }
+  .gate-btn:active { transform: scale(0.97); }
+  .gate-btn.amber {
+    background: rgba(251, 191, 36, 0.16);
+    border-color: rgba(251, 191, 36, 0.62);
+    color: var(--amber);
+  }
+  .gate-btn.emerald {
+    background: rgba(46, 229, 138, 0.16);
+    border-color: rgba(46, 229, 138, 0.62);
+    color: var(--emerald);
+  }
+  .gate-btn.neutral { color: var(--text-pri); }
+  .gate-lbl { font-size: 20px; font-weight: 500; }
+  .gate-tag { margin-left: auto; font-size: 20px; color: var(--text-sec); }
+
+  /* 右下纯图标语音 / 状态色块按钮（无文字：琥珀=待命语音，翡翠=收音/完成，珊瑚红=执行中可中止） */
+  .ptt-btn {
+    position: absolute;
+    left: 12px; top: 358px;
+    width: 210px; height: 110px;
+    border-radius: 18px;
+    background: var(--amber);
+    border: 1px solid rgba(255, 255, 255, 0.34);
+    color: #1b1204;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    transition: background 0.15s, transform 0.12s;
+  }
+  .ptt-btn:active { transform: scale(0.97); }
+  .ptt-btn.rec {
+    background: var(--emerald);
+    color: #062816;
+  }
+  .ptt-btn.stop {
+    background: var(--coral);
+    color: #ffffff;
+  }
+  .ptt-btn.done {
+    background: var(--emerald);
+    color: #062816;
+  }
+  .ptt-wave {
+    display: flex; align-items: center; justify-content: center; gap: 8px; height: 54px;
+  }
+  .ptt-wave i {
+    display: block; width: 6px; border-radius: 3px;
+    background: currentColor;
+  }
+  .ptt-btn.rec .ptt-wave i { animation: wavePulse 0.6s ease-in-out infinite alternate; }
+  .ptt-btn.rec .ptt-wave i:nth-child(2) { animation-delay: 0.12s; }
+  .ptt-btn.rec .ptt-wave i:nth-child(3) { animation-delay: 0.24s; }
+  .ptt-btn.rec .ptt-wave i:nth-child(4) { animation-delay: 0.36s; }
+  .ptt-btn.rec .ptt-wave i:nth-child(5) { animation-delay: 0.48s; }
+  @keyframes wavePulse {
+    from { height: 14px; }
+    to { height: 50px; }
+  }
+  .ptt-svg { display: none; }
+  .ptt-btn.stop .ptt-wave,
+  .ptt-btn.done .ptt-wave { display: none; }
+  .ptt-btn.stop .ptt-svg-stop { display: block; }
+  .ptt-btn.done .ptt-svg-done { display: block; }
+
+  /* 右下双联：键盘 + 清屏 */
+  .twin-btn {
+    position: absolute;
+    top: 482px;
+    width: 100px; height: 122px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px;
+    font-size: 20px;
+    color: var(--text-pri);
+    cursor: pointer;
+    transition: 0.14s;
+  }
+  .twin-btn:hover { background: rgba(255, 255, 255, 0.14); }
+  .twin-btn:active { transform: scale(0.96); }
+  .twin-kbd { left: 12px; border-color: var(--accent-border); }
+  .twin-clr { left: 122px; color: var(--text-sec); }
+
+  /* ================= 5. 全屏独立模态层 (1280×720) ================= */
+  .modal-layer {
+    position: absolute;
+    left: 0; top: 0;
+    width: 1280px; height: 720px;
+    background: linear-gradient(180deg, rgba(10, 26, 20, 0.94) 0%, rgba(8, 17, 15, 0.96) 100%);
+    padding: 14px;
+    display: none;
+    z-index: 20;
+  }
+  .modal-layer.open { display: block; }
+  .m-hdr {
+    width: 1252px; height: 56px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.085);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    display: flex; align-items: center;
+    padding: 0 14px; gap: 12px;
+  }
+  .m-hdr-title { font-size: 20px; color: var(--text-pri); }
+  .m-hdr-title.lg { font-size: 30px; font-weight: 600; color: var(--accent); }
+  .m-close-btn {
+    margin-left: auto;
+    width: 106px; height: 40px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.10);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    color: var(--text-pri);
+    font-size: 20px;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+  }
+  .m-close-btn:hover { background: rgba(255, 255, 255, 0.18); }
+
+  /* 5.1 全屏拼音键盘 */
+  .kbd-input-wrap {
+    position: relative;
+    margin-top: 10px;
+    width: 1252px; height: 112px;
+  }
+  .kbd-ta {
+    width: 100%; height: 100%;
+    border-radius: 16px;
+    background: rgba(9, 18, 16, 0.80);
+    border: 2px solid var(--accent);
+    padding: 14px 104px 14px 18px;
+    font-size: 30px;
+    color: var(--text-pri);
+    outline: none;
+    font-family: inherit;
+    resize: none;
+  }
+  .kbd-ta::placeholder { color: var(--text-mute); }
+  .kbd-empty-btn {
+    position: absolute;
+    right: 14px; top: 14px;
+    width: 78px; height: 40px;
+    border-radius: 10px;
+    background: rgba(251, 191, 36, 0.16);
+    border: 1px solid var(--amber);
+    color: var(--amber);
+    font-size: 20px;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+  }
+
+  .py-strip {
+    margin-top: 10px;
+    width: 1252px; height: 70px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    display: flex; align-items: center;
+    padding: 0 12px; gap: 10px;
+  }
+  .py-status {
+    width: 150px;
+    font-size: 20px;
+    color: var(--amber);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .py-div { width: 1px; height: 42px; background: rgba(255, 255, 255, 0.18); }
+  .cand-bar {
+    flex: 1;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .cand-btn {
+    height: 52px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: var(--text-pri);
+    font-size: 30px;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    padding: 0 12px;
+  }
+  .cand-btn.page { width: 54px; flex-shrink: 0; font-size: 24px; color: var(--text-sec); }
+  .cand-btn.word { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cand-btn.first {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .cand-btn.empty { opacity: 0.25; pointer-events: none; }
+
+  .kbd-grid {
+    margin-top: 10px;
+    width: 1252px; height: 430px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.055);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    padding: 10px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .kb-row { flex: 1; display: flex; gap: 8px; }
+  .kb-key {
+    flex: 4;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.094);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: var(--text-pri);
+    font-size: 22px;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    transition: 0.1s;
+  }
+  .kb-key:active { transform: scale(0.95); background: rgba(255, 255, 255, 0.19); }
+  .kb-key.w3 { flex: 3; }
+  .kb-key.w5 { flex: 5; }
+  .kb-key.w6 { flex: 6; }
+  .kb-key.w8 { flex: 8; }
+  .kb-key.w9 { flex: 9; }
+  .kb-key.bksp {
+    background: rgba(255, 91, 84, 0.18);
+    border-color: rgba(255, 91, 84, 0.56);
+    color: #fda4af;
+    font-size: 20px;
+  }
+  .kb-key.mode-cn {
+    background: rgba(251, 191, 36, 0.15);
+    border-color: rgba(251, 191, 36, 0.65);
+    color: var(--amber);
+    font-size: 20px;
+  }
+  .kb-key.mode-en {
+    background: rgba(155, 232, 255, 0.15);
+    border-color: rgba(155, 232, 255, 0.65);
+    color: var(--cyan);
+    font-size: 20px;
+  }
+  .kb-key.send {
+    background: var(--emerald);
+    border-color: #6ee7b7;
+    color: #062816;
+    font-weight: 600;
+    font-size: 22px;
+  }
+
+  /* 5.2 会话漫游抽屉 */
+  .roam-list {
+    margin-top: 16px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .roam-card {
+    width: 1252px; height: 140px;
+    border-radius: 18px;
+    background: rgba(255, 255, 255, 0.082);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    padding: 20px 24px;
+    display: flex; flex-direction: column; justify-content: space-between;
+    cursor: pointer;
+  }
+  .roam-card.cur {
+    background: var(--accent-soft);
+    border: 2px solid var(--accent);
+  }
+  .roam-card-title { font-size: 30px; font-weight: 600; color: var(--text-pri); }
+  .roam-card-sub { font-size: 20px; color: var(--text-sec); }
+
+  /* 5.3 简报全文阅读层 */
+  .read-body {
+    margin-top: 14px;
+    width: 1252px; height: 616px;
+    border-radius: 18px;
+    background: rgba(9, 18, 16, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    padding: 20px 24px;
+    overflow-y: auto;
+    font-size: 20px;
+    line-height: 1.65;
+    color: var(--text-pri);
+    white-space: pre-wrap;
+    user-select: text;
+  }
+
+  /* 5.4 「功能」居中玻璃面板（屏幕亮度 + 整机音量/后台音乐） */
+  .func-modal {
+    position: absolute;
+    left: 0; top: 0;
+    width: 1280px; height: 720px;
+    background: rgba(4, 9, 7, 0.62);
+    display: none;
+    align-items: center; justify-content: center;
+    z-index: 25;
+  }
+  .func-modal.open { display: flex; }
+  .func-card {
+    width: 740px; height: 492px;
+    border-radius: 24px;
+    background: rgba(12, 24, 21, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.68);
+    padding: 22px 26px;
+    display: flex; flex-direction: column; gap: 16px;
+  }
+  .func-hdr {
+    display: flex; align-items: center; gap: 12px;
+    height: 44px;
+  }
+  .func-title {
+    font-size: 30px; font-weight: 600; color: var(--text-pri);
+  }
+  .func-done {
+    margin-left: auto;
+    width: 96px; height: 42px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.10);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    color: var(--text-pri);
+    font-size: 20px;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+  }
+  .func-done:hover { background: rgba(255, 255, 255, 0.18); }
+
+  .func-subcard {
+    flex: 1;
+    border-radius: 18px;
+    background: rgba(255, 255, 255, 0.075);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    padding: 16px 20px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .func-subcard.amber { border-color: rgba(251, 191, 36, 0.34); }
+  .func-subcard.emerald { border-color: rgba(46, 229, 138, 0.34); }
+  .func-subhdr {
+    display: flex; align-items: center; gap: 10px;
+  }
+  .func-subname {
+    font-size: 20px; font-weight: 500; color: var(--text-pri);
+  }
+  .func-subpct {
+    margin-left: auto;
+    font-size: 24px; font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .func-subpct.amber { color: var(--amber); }
+  .func-subpct.emerald { color: var(--emerald); }
+
+  .func-slider {
+    width: 100%;
+    height: 14px;
+    -webkit-appearance: none;
+    appearance: none;
+    border-radius: 7px;
+    outline: none;
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.18);
+  }
+  .func-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 28px; height: 28px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55);
+  }
+  .func-slider.amber::-webkit-slider-thumb { border: 3px solid var(--amber); }
+  .func-slider.emerald::-webkit-slider-thumb { border: 3px solid var(--emerald); }
+
+  .func-presets { display: flex; gap: 8px; }
+  .func-preset {
+    flex: 1; height: 42px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    color: var(--text-sec);
+    font-size: 17px;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    transition: 0.14s;
+  }
+  .func-preset:hover { color: #fff; border-color: rgba(255, 255, 255, 0.35); }
+  .func-preset.active-amber {
+    background: rgba(251, 191, 36, 0.18);
+    border-color: var(--amber);
+    color: var(--amber);
+    font-weight: 600;
+  }
+  .func-preset.active-emerald {
+    background: rgba(46, 229, 138, 0.18);
+    border-color: var(--emerald);
+    color: var(--emerald);
+    font-weight: 600;
+  }
+
+  /* 屏幕内悬浮玻璃提示 */
+  .win-toast {
+    position: absolute;
+    left: 50%; bottom: 26px;
+    transform: translateX(-50%);
+    padding: 12px 24px;
+    border-radius: 22px;
+    background: rgba(12, 26, 22, 0.92);
+    border: 1px solid var(--amber);
+    color: var(--text-pri);
+    font-size: 20px;
+    display: none;
+    z-index: 40;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  }
+  .win-toast.show { display: block; }
+</style>
+</head>
+<body>
+  <!-- 外部调试工具栏（非平板屏幕区域） -->
+  <div class="toolbar">
+    <div class="tb-group">
+      <strong>状态色块模拟（右栏语音键）：</strong>
+      <button class="tb-btn active-amber" id="btnStIdle" onclick="simState('idle')">空闲 (暖琥珀)</button>
+      <button class="tb-btn" id="btnStRec" onclick="simState('rec')">收音中 (翡翠绿)</button>
+      <button class="tb-btn" id="btnStBusy" onclick="simState('busy')">执行中 · 点停 (珊瑚红)</button>
+      <button class="tb-btn" id="btnStDone" onclick="simState('done')">回复完成 (翡翠绿)</button>
+    </div>
+    <div class="tb-group">
+      <strong>联调开关与模态：</strong>
+      <button class="tb-btn active" id="btnWifi" onclick="toggleWifi()">Wi-Fi: 已连接</button>
+      <button class="tb-btn active" id="btnMusicPill" onclick="toggleMusicPill()">音乐胶囊: 开</button>
+      <button class="tb-btn" onclick="openKbdModal()">拼音键盘</button>
+      <button class="tb-btn" onclick="openRoamModal()">会话漫游</button>
+      <button class="tb-btn" onclick="openFuncModal()">功能设置</button>
+    </div>
+  </div>
+
+  <!-- 平板外框（1280×720 等比自适应缩放） -->
+  <div class="stage-wrap">
+    <div class="bezel" id="bezel">
+      <div class="screen" id="screen">
+        <!-- 4 枚氛围光斑 + 全屏毛玻璃基底 -->
+        <div class="orb orb-1"></div>
+        <div class="orb orb-2"></div>
+        <div class="orb orb-3"></div>
+        <div class="orb orb-4"></div>
+        <div class="main-card"></div>
+
+        <!-- 实时屏幕亮度预览遮罩 -->
+        <div class="bright-veil" id="brightVeil"></div>
+
+        <!-- 1. 顶部悬浮玻璃头栏 -->
+        <div class="topbar">
+          <div class="brand-badge">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 17 10 11 4 5"></polyline>
+              <line x1="12" y1="19" x2="20" y2="19"></line>
+            </svg>
+          </div>
+          <div class="brand-word">HERMES</div>
+
+          <div class="roam-pill" onclick="openRoamModal()">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--amber)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="17 1 21 5 17 9"></polyline>
+              <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+              <polyline points="7 23 3 19 7 15"></polyline>
+              <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+            </svg>
+            <div class="roam-title" id="roamTitle">桌面 · 查看平板项目</div>
+          </div>
+
+          <div class="status-pill">
+            <div class="status-dot" id="statusDot"></div>
+            <div class="status-txt" id="statusTxt">已同步 · 就绪</div>
+          </div>
+
+          <div class="music-pill" id="musicPill" onclick="showWinToast('后台音乐：晴天 - 周杰伦（点音乐图标可切回控制）')">
+            <span>♪ 晴天 - 周杰伦</span>
+          </div>
+
+          <!-- 右上角实时时钟（紧邻 Wi-Fi 与 — / ✕） -->
+          <div class="clock-pill" id="clockLbl">15:10</div>
+
+          <!-- 右上角仅显示连接状态的圆形 Wi-Fi 图标 -->
+          <div class="wifi-badge" id="wifiBadge" title="Wi-Fi 连接状态" onclick="toggleWifi()">
+            <svg id="wifiIconOn" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
+              <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+              <line x1="12" y1="20" x2="12.01" y2="20" stroke-width="3"></line>
+            </svg>
+            <svg id="wifiIconOff" style="display:none" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="2" y1="2" x2="22" y2="22"></line>
+              <path d="M8.5 16.429a5 5 0 0 1 7 0"></path>
+              <path d="M5 12.859a10 10 0 0 1 5.17-2.69"></path>
+              <path d="M10.71 5.05A16 16 0 0 1 22.58 9"></path>
+              <line x1="12" y1="20" x2="12.01" y2="20" stroke-width="3"></line>
+            </svg>
+            <div class="wifi-status-dot"></div>
+          </div>
+
+          <!-- 与 MusicPlayer 完全同屏幕坐标的圆形最小化 / 关闭按钮 -->
+          <div class="win-btn win-min" title="最小化回桌面" onclick="showWinToast('最小化回桌面 · Hermes 后台会话与 SSE 连接保持不断')">—</div>
+          <div class="win-btn win-cls close" title="关闭 Hermes" onclick="showWinToast('完全退出 Hermes · 释放定时器、字体锁与连接资源')">✕</div>
+        </div>
+
+        <!-- 2. 左导航轨 (88×622) -->
+        <div class="left-rail">
+          <div class="rail-item rail-0 active" id="rail0" onclick="switchPane(0)">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <circle cx="12" cy="12" r="6"></circle>
+              <circle cx="12" cy="12" r="2"></circle>
+            </svg>
+            <span>会话</span>
+          </div>
+          <div class="rail-item rail-1" id="rail1" onclick="switchPane(1)">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+              <rect x="14" y="14" width="7" height="7" rx="1"></rect>
+              <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+            </svg>
+            <span>指令</span>
+          </div>
+          <div class="rail-item rail-2" id="rail2" onclick="switchPane(2)">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+              <polyline points="2 17 12 22 22 17"></polyline>
+              <polyline points="2 12 12 17 22 12"></polyline>
+            </svg>
+            <span>自动</span>
+          </div>
+          <!-- 左下角改为功能面板按钮（屏幕亮度 + 整机音量） -->
+          <div class="rail-item rail-func" onclick="openFuncModal()">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
+              <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
+              <line x1="1" y1="14" x2="7" y2="14"></line>
+              <line x1="9" y1="8" x2="15" y2="8"></line>
+              <line x1="17" y1="16" x2="23" y2="16"></line>
+            </svg>
+            <span>功能</span>
+          </div>
+        </div>
+
+        <!-- 3. 中央主舞台 (894×622) -->
+        <div class="center-stage">
+          <!-- Pane 0: 会话 -->
+          <div class="pane active" id="pane0">
+            <div class="pipe-bar">
+              <div class="step-chip cur" id="step1">1. 输入</div>
+              <div class="step-chip" id="step2">2. 执行</div>
+              <div class="step-chip" id="step3">3. 完成</div>
+              <div class="pipe-tag">SSE · 实时流式通道</div>
+            </div>
+            <div class="tool-strip">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0">
+                <polyline points="4 17 10 11 4 5"></polyline>
+                <line x1="12" y1="19" x2="20" y2="19"></line>
+              </svg>
+              <div class="tool-txt" id="toolTxt">Hermes 掌上终端就绪 · 右栏一键决策或点键盘输入</div>
+            </div>
+            <div class="log-card" id="logCard"></div>
+          </div>
+
+          <!-- Pane 1: 指令（2×3 宫格） -->
+          <div class="pane" id="pane1">
+            <div class="pane-hdr">
+              <div class="pane-hdr-title">快捷指令舱 · 点击即派单执行</div>
+              <div class="pane-hdr-sub">标题使用 30px 普惠字体（落固件时同步修复 LVGL 9.6 cbin 错位）</div>
+            </div>
+            <div class="cmd-grid" id="cmdGrid"></div>
+          </div>
+
+          <!-- Pane 2: 自动（Cron 交付箱） -->
+          <div class="pane" id="pane2">
+            <div class="pane-hdr">
+              <div class="pane-hdr-title">自动任务 · Cron 最新产出</div>
+              <div class="pane-hdr-sub">点击整行阅读全文 · 右侧可即时触发运行</div>
+            </div>
+            <div class="jobs-list" id="jobsList"></div>
+          </div>
+        </div>
+
+        <!-- 4. 右侧拇指操控舱 (234×622) -->
+        <div class="right-wing">
+          <div class="wing-hdr">决策 · ACTION</div>
+          <div class="gate-btn amber" style="top:42px" onclick="dispatchPrompt('1', '执行决策 1')">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            <span class="gate-lbl">执行</span>
+            <span class="gate-tag">1</span>
+          </div>
+          <div class="gate-btn neutral" style="top:120px" onclick="dispatchPrompt('2', '调整方案 2')">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line></svg>
+            <span class="gate-lbl">调整</span>
+            <span class="gate-tag">2</span>
+          </div>
+          <div class="gate-btn emerald" style="top:198px" onclick="dispatchPrompt('1,2,3都做了', '全量执行 ALL')">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+            <span class="gate-lbl">全做</span>
+            <span class="gate-tag">ALL</span>
+          </div>
+          <div class="gate-btn neutral" style="top:276px" onclick="dispatchPrompt('还有么？', '继续追问')">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+            <span class="gate-lbl">追问</span>
+            <span class="gate-tag">?</span>
+          </div>
+
+          <!-- 纯图标语音/状态色块键：无任何文字，靠琥珀 / 翡翠 / 珊瑚红色块区分工作状态 -->
+          <div class="ptt-btn" id="pttBtn" title="点击开始录音 / 再点发送 / 执行中点击中止" onclick="onPttClick()">
+            <div class="ptt-wave">
+              <i style="height:18px"></i>
+              <i style="height:34px"></i>
+              <i style="height:50px"></i>
+              <i style="height:34px"></i>
+              <i style="height:18px"></i>
+            </div>
+            <svg class="ptt-svg ptt-svg-stop" width="38" height="38" viewBox="0 0 38 38" fill="currentColor">
+              <rect x="4" y="4" width="30" height="30" rx="8"></rect>
+            </svg>
+            <svg class="ptt-svg ptt-svg-done" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="20 6 9 17 4 12"></polyline>
+            </svg>
+          </div>
+
+          <div class="twin-btn twin-kbd" onclick="openKbdModal()">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--amber)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="4" width="20" height="16" rx="2"></rect>
+              <line x1="6" y1="8" x2="6.01" y2="8"></line><line x1="10" y1="8" x2="10.01" y2="8"></line>
+              <line x1="14" y1="8" x2="14.01" y2="8"></line><line x1="18" y1="8" x2="18.01" y2="8"></line>
+              <line x1="6" y1="12" x2="6.01" y2="12"></line><line x1="10" y1="12" x2="10.01" y2="12"></line>
+              <line x1="14" y1="12" x2="14.01" y2="12"></line><line x1="18" y1="12" x2="18.01" y2="12"></line>
+              <line x1="7" y1="16" x2="17" y2="16"></line>
+            </svg>
+            <span>键盘</span>
+          </div>
+          <div class="twin-btn twin-clr" onclick="clearLog()">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
+            <span>清屏</span>
+          </div>
+        </div>
+
+        <!-- 5.1 全屏拼音输入层 (1280×720) -->
+        <div class="modal-layer" id="kbdModal">
+          <div class="m-hdr">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--amber)" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"></rect><line x1="7" y1="16" x2="17" y2="16"></line></svg>
+            <div class="m-hdr-title">输入（示例可输入 nihao / ceshi / shengji / yinyue）</div>
+            <div class="m-close-btn" onclick="closeKbdModal()">返回</div>
+          </div>
+
+          <div class="kbd-input-wrap">
+            <textarea class="kbd-ta" id="kbdTa" placeholder="在此输入中文拼音或指令…（30px 普惠字体）"></textarea>
+            <div class="kbd-empty-btn" onclick="emptyKbd()">清空</div>
+          </div>
+
+          <div class="py-strip">
+            <div class="py-status" id="pyStatus">全拼连打</div>
+            <div class="py-div"></div>
+            <div class="cand-bar" id="candBar"></div>
+          </div>
+
+          <div class="kbd-grid" id="kbdGrid"></div>
+        </div>
+
+        <!-- 5.2 跨端会话漫游抽屉 (1280×720) -->
+        <div class="modal-layer" id="roamModal">
+          <div class="m-hdr">
+            <div class="m-hdr-title lg">会话切换 · 跨端漫游接力</div>
+            <div class="m-close-btn" onclick="closeRoamModal()">关闭</div>
+          </div>
+          <div class="roam-list" id="roamList"></div>
+        </div>
+
+        <!-- 5.3 自动任务全文阅读层 (1280×720) -->
+        <div class="modal-layer" id="readModal">
+          <div class="m-hdr">
+            <div class="m-hdr-title lg" id="readTitle">自动任务全文</div>
+            <div class="m-close-btn" onclick="closeReadModal()">关闭</div>
+          </div>
+          <div class="read-body" id="readBody"></div>
+        </div>
+
+        <!-- 5.4 「功能」弹窗（屏幕亮度 + 整机音量 / 后台音乐联动） -->
+        <div class="func-modal" id="funcModal" onclick="if(event.target===this) closeFuncModal()">
+          <div class="func-card">
+            <div class="func-hdr">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="var(--amber)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line>
+                <line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line>
+                <line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line>
+                <line x1="1" y1="14" x2="7" y2="14"></line>
+                <line x1="9" y1="8" x2="15" y2="8"></line>
+                <line x1="17" y1="16" x2="23" y2="16"></line>
+              </svg>
+              <div class="func-title">功能设置</div>
+              <div class="func-done" onclick="closeFuncModal()">完成</div>
+            </div>
+
+            <!-- 子卡片 1：屏幕亮度 -->
+            <div class="func-subcard amber">
+              <div class="func-subhdr">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--amber)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="4"></circle>
+                  <path d="M12 2v2"></path><path d="M12 20v2"></path>
+                  <path d="M4.93 4.93l1.41 1.41"></path><path d="M17.66 17.66l1.41 1.41"></path>
+                  <path d="M2 12h2"></path><path d="M20 12h2"></path>
+                  <path d="M6.34 17.66l-1.41 1.41"></path><path d="M19.07 4.93l-1.41 1.41"></path>
+                </svg>
+                <div class="func-subname">屏幕亮度</div>
+                <div class="func-subpct amber" id="brightVal">85%</div>
+              </div>
+              <input class="func-slider amber" id="brightSlider" type="range" min="5" max="100" value="85" oninput="setBrightness(this.value)" />
+              <div class="func-presets" id="brightPresets">
+                <div class="func-preset" data-v="8" onclick="setBrightness(8)">微光 8%</div>
+                <div class="func-preset" data-v="30" onclick="setBrightness(30)">夜间 30%</div>
+                <div class="func-preset" data-v="60" onclick="setBrightness(60)">柔和 60%</div>
+                <div class="func-preset active-amber" data-v="85" onclick="setBrightness(85)">标准 85%</div>
+                <div class="func-preset" data-v="100" onclick="setBrightness(100)">最亮 100%</div>
+              </div>
+            </div>
+
+            <!-- 子卡片 2：整机音量（直接改后台播放音乐音量） -->
+            <div class="func-subcard emerald">
+              <div class="func-subhdr">
+                <svg id="volIconOn" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--emerald)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                  <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                </svg>
+                <svg id="volIconMute" style="display:none" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--coral)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <line x1="23" y1="9" x2="17" y2="15"></line>
+                  <line x1="17" y1="9" x2="23" y2="15"></line>
+                </svg>
+                <div class="func-subname">整机音量 · 后台音乐实时生效</div>
+                <div class="func-subpct emerald" id="volVal">75%</div>
+              </div>
+              <input class="func-slider emerald" id="volSlider" type="range" min="0" max="100" value="75" oninput="setVolume(this.value)" />
+              <div class="func-presets" id="volPresets">
+                <div class="func-preset" data-v="0" onclick="setVolume(0)">静音 0%</div>
+                <div class="func-preset" data-v="30" onclick="setVolume(30)">轻声 30%</div>
+                <div class="func-preset" data-v="55" onclick="setVolume(55)">适中 55%</div>
+                <div class="func-preset active-emerald" data-v="75" onclick="setVolume(75)">标准 75%</div>
+                <div class="func-preset" data-v="100" onclick="setVolume(100)">最大 100%</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="win-toast" id="winToast"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+const CMD_CARDS = [
+  { title: "完全升级", sub: "本机工作站全链路升级体检（apt/驱动/三条产线/NAS/Hermes），列差异等拍板", accent: "#fbbf24", prompt: "完全升级：先跑完整升级体检，分列可升级项、风险项与有意不动项，等我拍板再执行" },
+  { title: "知识库审计", sub: "Vault 2.0 完整四步审计（探针/--live/断链/记忆库体检）", accent: "#9be8ff", prompt: "跑一轮知识库完全审计（按 vault-audit 标准四步：探针体检 + vault_audit_v2 四档含 --live + vault-link-audit + 记忆库体检），结论先出" },
+  { title: "继续", sub: "衔接最近会话，核实现场状态并分列已完成与待你定", accent: "#2ee58a", prompt: "继续上次未完任务，先核实现场状态，分列已完成与待你定" },
+  { title: "状态", sub: "检查主机 GPU/P2P、三条生产线（端口+模型名）、网关与磁盘", accent: "#f4faf7", prompt: "检查当前系统状态：GPU/P2P、三条生产线（端口+模型名）、网关与磁盘余量，结论先出" },
+  { title: "巡检", sub: "扫描 errors.log、Cron 状态与活跃 systemd 用户单元", accent: "#fbbf24", prompt: "检查后台 errors.log、Cron 最近执行状态与活跃 systemd 用户单元有无异常" },
+  { title: "今日日志", sub: "汇总今天 Gulong_Vault/log.md 已完成事项与悬而未决项", accent: "#9be8ff", prompt: "汇总今日 Gulong_Vault/log.md 已完成事项与当前待办/未闭环项，结论先出" }
+];
+
+const JOBS = [
+  { id: "brief_am", name: "07:30 AI 早报 · 自动抓取与研判", meta: "今日 07:30 · 已产出", ok: true, body: "【07:30 AI 早报】\n1. 主力推理产线 8090 / 8091 / 8080 昨日吞吐稳定，零 OOM 重启。\n2. 知识库 Vault 2.0 夜间探针全绿，待整理箱 0 堆积。\n3. 建议优先推进平板 Hermes 座舱暗森琥珀毛玻璃 UI 与 30px 字体修复。" },
+  { id: "agent_learn", name: "21:00 Hermes Agent 每日学习摘要", meta: "昨日 21:00 · 已产出", ok: true, body: "【Hermes Agent 学习要点】\n- LVGL 9.6 将 lv_font_t::dsc 移至结构体首字段，旧版 cbin_font 需按偏移重写解码器或统一采用板级单实例解析。\n- 跨端共享字体生命周期应由板级单实例管理，避免不同 App close 时误释放公共字体。" },
+  { id: "line_check", name: "09:00 本地推理产线与显存体检", meta: "今日 09:00 · 正常", ok: true, body: "【产线体检报告】\n- 8090 / 8091 / 8080 端口均正常响应。\n- 显存、磁盘余量与温控全部处于安全阈值内。" },
+  { id: "vault_audit", name: "Vault 2.0 夜间审计（--live）", meta: "今日 03:15 · 0 错误", ok: true, body: "【Vault 2.0 审计】\n- 28/28 文档结构校验通过（0 红 0 黄）。\n- 双向链接审计：432 篇文档，断链 0 个。" },
+  { id: "music_sync", name: "音乐播放器硬解与封面缓存巡检", meta: "今日 14:15 · 已完成", ok: true, body: "【MusicPlayer 巡检】\n- HW JPEG 解码 + 64B PSRAM DMA 缓存已固化至 7f5e3bf。\n- /sdcard/music/.covers/ 缓存命中正常。" },
+  { id: "nas_backup", name: "NAS 增量快照与校验任务", meta: "等待下次调度", ok: false, body: "【NAS 快照】\n当前暂无新产生摘要，可点击右侧「运行」立即执行。" }
+];
+
+const ROAM_SESSIONS = [
+  { id: "tablet", title: "平板 · 独立会话", sub: "随身独立上下文 · 默认会话" },
+  { id: "desktop", title: "桌面 · 查看平板项目", sub: "506 条消息 · 接力桌面主会话" },
+  { id: "voice", title: "桌面 · 语音联调记录", sub: "38 条消息 · 含 ES7210 / I2S 收尾记录" },
+  { id: "vault", title: "知识库 · 审计与归档专窗", sub: "94 条消息 · Vault 2.0 规范检查" }
+];
+
+const PINYIN_DICT = {
+  "ni": ["你", "泥", "拟", "逆", "尼", "腻"],
+  "hao": ["好", "号", "豪", "毫", "耗", "浩"],
+  "nihao": ["你好", "拟好", "泥好"],
+  "ceshi": ["测试", "策士"],
+  "chakan": ["查看", "查勘"],
+  "zhuangtai": ["状态", "装态"],
+  "shengji": ["升级", "生机", "省极"],
+  "gengxin": ["更新"],
+  "jixu": ["继续", "积蓄"],
+  "yinyue": ["音乐", "因由"],
+  "pingban": ["平板", "评判"],
+  "women": ["我们"],
+  "xiexie": ["谢谢", "写写"],
+  "qingtian": ["晴天"],
+  "jiangnan": ["江南"],
+  "shenji": ["审计", "升级"],
+  "zhishi": ["知识", "指示"],
+  "ku": ["库", "苦", "酷"],
+  "baogao": ["报告"],
+  "xunjian": ["巡检"],
+  "liangdu": ["亮度"],
+  "qing": ["清", "请", "晴", "轻", "青", "情"],
+  "jian": ["检", "见", "建", "简", "键", "件"]
+};
+
+let activeSessionIdx = 1;
+let appState = "idle"; // idle | rec | busy | done
+let streamTimer = null;
+let toastTimer = null;
+let musicPillVisible = true;
+let wifiConnected = true;
+let curBrightness = 85;
+let curVolume = 75;
+let imeCn = true;
+let kbdNumMode = false;
+let pyBuf = "";
+let candPage = 0;
+
+function fitBezel() {
+  const bezel = document.getElementById("bezel");
+  const w = window.innerWidth - 32;
+  const targetW = 1304;
+  const s = w < targetW ? Math.max(0.45, w / targetW) : 1;
+  bezel.style.transform = `scale(${s})`;
+  bezel.parentElement.style.height = `${Math.ceil(744 * s)}px`;
+}
+window.addEventListener("resize", fitBezel);
+fitBezel();
+
+function updateClock() {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  document.getElementById("clockLbl").textContent = `${hh}:${mm}`;
+}
+updateClock();
+setInterval(updateClock, 15000);
+
+function showWinToast(msg) {
+  const el = document.getElementById("winToast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+function toggleWifi() {
+  wifiConnected = !wifiConnected;
+  const badge = document.getElementById("wifiBadge");
+  const onSvg = document.getElementById("wifiIconOn");
+  const offSvg = document.getElementById("wifiIconOff");
+  const btn = document.getElementById("btnWifi");
+  badge.classList.toggle("off", !wifiConnected);
+  onSvg.style.display = wifiConnected ? "block" : "none";
+  offSvg.style.display = wifiConnected ? "none" : "block";
+  btn.textContent = wifiConnected ? "Wi-Fi: 已连接" : "Wi-Fi: 已断开";
+  btn.classList.toggle("active", wifiConnected);
+}
+
+function toggleMusicPill() {
+  musicPillVisible = !musicPillVisible;
+  document.getElementById("musicPill").classList.toggle("hidden", !musicPillVisible);
+  const btn = document.getElementById("btnMusicPill");
+  btn.textContent = musicPillVisible ? "音乐胶囊: 开" : "音乐胶囊: 关";
+  btn.classList.toggle("active", musicPillVisible);
+}
+
+function setBrightness(val) {
+  curBrightness = Math.max(5, Math.min(100, Number(val)));
+  document.getElementById("brightVal").textContent = `${curBrightness}%`;
+  const slider = document.getElementById("brightSlider");
+  slider.value = curBrightness;
+  const pct = ((curBrightness - 5) / 95) * 100;
+  slider.style.background = `linear-gradient(90deg, #fbbf24 ${pct}%, rgba(255,255,255,0.18) ${pct}%)`;
+  const veil = document.getElementById("brightVeil");
+  veil.style.opacity = ((100 - curBrightness) * 0.0085).toFixed(4);
+  document.querySelectorAll("#brightPresets .func-preset").forEach((el) => {
+    el.classList.toggle("active-amber", Number(el.dataset.v) === curBrightness);
+  });
+}
+
+function setVolume(val) {
+  curVolume = Math.max(0, Math.min(100, Number(val)));
+  const lbl = document.getElementById("volVal");
+  lbl.textContent = curVolume === 0 ? "静音 0%" : `${curVolume}%`;
+  lbl.style.color = curVolume === 0 ? "var(--coral)" : "var(--emerald)";
+  const slider = document.getElementById("volSlider");
+  slider.value = curVolume;
+  slider.style.background = `linear-gradient(90deg, #2ee58a ${curVolume}%, rgba(255,255,255,0.18) ${curVolume}%)`;
+  document.getElementById("volIconOn").style.display = curVolume > 0 ? "block" : "none";
+  document.getElementById("volIconMute").style.display = curVolume === 0 ? "block" : "none";
+  document.querySelectorAll("#volPresets .func-preset").forEach((el) => {
+    el.classList.toggle("active-emerald", Number(el.dataset.v) === curVolume);
+  });
+}
+
+function openFuncModal() {
+  setBrightness(curBrightness);
+  setVolume(curVolume);
+  document.getElementById("funcModal").classList.add("open");
+}
+function closeFuncModal() {
+  document.getElementById("funcModal").classList.remove("open");
+}
+
+function switchPane(idx) {
+  for (let i = 0; i < 3; i++) {
+    document.getElementById("rail" + i).classList.toggle("active", i === idx);
+    document.getElementById("pane" + i).classList.toggle("active", i === idx);
+  }
+}
+
+function setStepState(state) {
+  const s1 = document.getElementById("step1");
+  const s2 = document.getElementById("step2");
+  const s3 = document.getElementById("step3");
+  s1.className = "step-chip " + (state === 1 ? "cur" : "done");
+  s2.className = "step-chip " + (state === 2 ? "cur" : state >= 3 ? "done" : "");
+  s3.className = "step-chip " + (state === 3 ? "cur" : state >= 4 ? "done" : "");
+}
+
+function updatePttUi() {
+  const btn = document.getElementById("pttBtn");
+  btn.classList.remove("rec", "stop", "done");
+  if (appState === "rec") btn.classList.add("rec");
+  else if (appState === "busy") btn.classList.add("stop");
+  else if (appState === "done") btn.classList.add("done");
+
+  document.getElementById("btnStIdle").className = "tb-btn" + (appState === "idle" ? " active-amber" : "");
+  document.getElementById("btnStRec").className = "tb-btn" + (appState === "rec" ? " active" : "");
+  document.getElementById("btnStBusy").className = "tb-btn" + (appState === "busy" ? " active" : "");
+  document.getElementById("btnStDone").className = "tb-btn" + (appState === "done" ? " active" : "");
+}
+
+function simState(next) {
+  clearInterval(streamTimer);
+  appState = next;
+  const dot = document.getElementById("statusDot");
+  const txt = document.getElementById("statusTxt");
+  const tool = document.getElementById("toolTxt");
+  dot.className = "status-dot";
+  if (next === "idle") {
+    setStepState(1);
+    txt.textContent = "已同步 · 就绪";
+    tool.textContent = "Hermes 掌上终端就绪 · 右栏一键决策或点键盘输入";
+  } else if (next === "rec") {
+    setStepState(1);
+    txt.textContent = "收音中 · 再按一次发送";
+    tool.textContent = "ES7210 MIC1 → 实时流式桥接中（再按结束收音）";
+  } else if (next === "busy") {
+    setStepState(2);
+    dot.classList.add("coral");
+    txt.textContent = "SSE 流式执行中…";
+    tool.textContent = "正在调用工具：terminal · 执行中（点珊瑚红停止键可中止）";
+  } else if (next === "done") {
+    setStepState(4);
+    txt.textContent = "已完成 · 3/3";
+    tool.textContent = "✓ 回复已送达 · VERIFIED";
+  }
+  updatePttUi();
+}
+
+function appendLog(text) {
+  const el = document.getElementById("logCard");
+  el.textContent += text;
+  el.scrollTop = el.scrollHeight;
+}
+
+function clearLog() {
+  document.getElementById("logCard").textContent = "【HERMES】已清屏，等待下一条指令。\n";
+  simState("idle");
+}
+
+function dispatchPrompt(prompt, note) {
+  switchPane(0);
+  appendLog(`\n【你】 ${prompt}\n\n【HERMES】\n`);
+  simState("busy");
+  document.getElementById("toolTxt").textContent = `工具进度 · ${note || "派单执行中"}`;
+  const reply = `已收到「${prompt}」——\n` +
+    "1. 采用主题 B（暗森琥珀毛玻璃）+ 左上角实时时钟 + 右上角纯图标 Wi-Fi 连接指示灯。\n" +
+    "2. 右下语音键改为纯图标色块状态切换：琥珀(待命语音) → 翡翠(收音/完成) → 珊瑚红(执行中可中止)。\n" +
+    "3. 左下角「亮度」支持滑块 5%–100% 自由调节与多档快捷切换。\n" +
+    "────────────────────────────────────────\n";
+  let pos = 0;
+  clearInterval(streamTimer);
+  streamTimer = setInterval(() => {
+    if (appState !== "busy") { clearInterval(streamTimer); return; }
+    const step = 12;
+    appendLog(reply.slice(pos, pos + step));
+    pos += step;
+    if (pos >= reply.length) {
+      clearInterval(streamTimer);
+      setStepState(3);
+      setTimeout(() => {
+        simState("done");
+        setTimeout(() => { if (appState === "done") simState("idle"); }, 1800);
+      }, 450);
+    }
+  }, 45);
+}
+
+function onPttClick() {
+  if (appState === "rec") {
+    dispatchPrompt("测试新状态色块与亮度滑块", "语音转写完成 · 已发送");
+  } else if (appState === "busy") {
+    clearInterval(streamTimer);
+    appendLog("\n[已由平板手动中止当前 SSE 运行]\n────────────────────────────────────────\n");
+    simState("idle");
+    showWinToast("已发送中止信号，SSE 流式连接安全停止");
+  } else {
+    simState("rec");
+  }
+}
+
+/* 简报渲染 */
+function renderJobs() {
+  const wrap = document.getElementById("jobsList");
+  wrap.innerHTML = "";
+  JOBS.forEach((job) => {
+    const row = document.createElement("div");
+    row.className = "job-row";
+    row.innerHTML = `
+      <div class="job-dot ${job.ok ? "ok" : "idle"}"></div>
+      <div class="job-name">${job.name}</div>
+      <div class="job-meta">${job.meta}</div>
+      <div class="job-run-btn">运行</div>
+    `;
+    row.onclick = (e) => {
+      if (e.target.classList.contains("job-run-btn")) {
+        e.stopPropagation();
+        job.meta = "刚刚触发 · 运行中";
+        job.ok = true;
+        renderJobs();
+        showWinToast(`已下发触发任务：${job.name}`);
+        return;
+      }
+      document.getElementById("readTitle").textContent = job.name;
+      document.getElementById("readBody").textContent = job.body;
+      document.getElementById("readModal").classList.add("open");
+    };
+    wrap.appendChild(row);
+  });
+}
+
+/* 2×3 指令渲染 */
+function renderCmds() {
+  const grid = document.getElementById("cmdGrid");
+  grid.innerHTML = "";
+  CMD_CARDS.forEach((c) => {
+    const card = document.createElement("div");
+    card.className = "cmd-card";
+    card.innerHTML = `
+      <div class="cmd-title" style="color:${c.accent}">${c.title}</div>
+      <div class="cmd-sub">${c.sub}</div>
+    `;
+    card.onclick = () => dispatchPrompt(c.prompt, `指令卡片 · ${c.title}`);
+    grid.appendChild(card);
+  });
+}
+
+/* 漫游抽屉 */
+function renderRoam() {
+  const list = document.getElementById("roamList");
+  list.innerHTML = "";
+  ROAM_SESSIONS.forEach((s, idx) => {
+    const card = document.createElement("div");
+    card.className = "roam-card" + (idx === activeSessionIdx ? " cur" : "");
+    card.innerHTML = `
+      <div class="roam-card-title">${s.title}</div>
+      <div class="roam-card-sub">${s.sub}</div>
+    `;
+    card.onclick = () => {
+      activeSessionIdx = idx;
+      document.getElementById("roamTitle").textContent = s.title;
+      closeRoamModal();
+      appendLog(`\n[已切换至会话：${s.title}]\n────────────────────────────────────────\n`);
+      showWinToast(`已接入会话：${s.title}`);
+    };
+    list.appendChild(card);
+  });
+}
+
+function openRoamModal() { renderRoam(); document.getElementById("roamModal").classList.add("open"); }
+function closeRoamModal() { document.getElementById("roamModal").classList.remove("open"); }
+function closeReadModal() { document.getElementById("readModal").classList.remove("open"); }
+
+/* 拼音输入与键盘模态层 */
+function lookupPinyin(py) {
+  if (!py) return [];
+  if (PINYIN_DICT[py]) return PINYIN_DICT[py];
+  const res = [];
+  Object.keys(PINYIN_DICT).forEach((k) => {
+    if (k.startsWith(py)) {
+      PINYIN_DICT[k].forEach((w) => { if (!res.includes(w)) res.push(w); });
+    }
+  });
+  return res.length ? res : [py];
+}
+
+function renderCandBar() {
+  const st = document.getElementById("pyStatus");
+  const bar = document.getElementById("candBar");
+  bar.innerHTML = "";
+  if (!imeCn) {
+    st.textContent = "EN 直输";
+    st.style.color = "#9be8ff";
+    return;
+  }
+  if (!pyBuf) {
+    st.textContent = "全拼连打";
+    st.style.color = "#fbbf24";
+    return;
+  }
+  st.textContent = pyBuf;
+  st.style.color = "#fbbf24";
+  const all = lookupPinyin(pyBuf);
+  const start = candPage * 6;
+  const pageWords = all.slice(start, start + 6);
+
+  const prev = document.createElement("div");
+  prev.className = "cand-btn page" + (candPage === 0 ? " empty" : "");
+  prev.textContent = "<";
+  prev.onclick = () => { if (candPage > 0) { candPage--; renderCandBar(); } };
+  bar.appendChild(prev);
+
+  for (let i = 0; i < 6; i++) {
+    const w = pageWords[i] || "";
+    const btn = document.createElement("div");
+    btn.className = "cand-btn word" + (i === 0 && w ? " first" : "") + (!w ? " empty" : "");
+    btn.textContent = w || " ";
+    btn.onclick = () => {
+      if (!w) return;
+      const ta = document.getElementById("kbdTa");
+      ta.value += w;
+      pyBuf = "";
+      candPage = 0;
+      renderCandBar();
+    };
+    bar.appendChild(btn);
+  }
+
+  const next = document.createElement("div");
+  next.className = "cand-btn page" + (start + 6 >= all.length ? " empty" : "");
+  next.textContent = ">";
+  next.onclick = () => { if (start + 6 < all.length) { candPage++; renderCandBar(); } };
+  bar.appendChild(next);
+}
+
+function renderKbdGrid() {
+  const grid = document.getElementById("kbdGrid");
+  grid.innerHTML = "";
+  const rows = kbdNumMode ? [
+    [{ t: "1" }, { t: "2" }, { t: "3" }, { t: "⌫ 退格", cls: "w6 bksp" }],
+    [{ t: "4" }, { t: "5" }, { t: "6" }, { t: "，" }],
+    [{ t: "7" }, { t: "8" }, { t: "9" }, { t: "。" }],
+    [{ t: "返回", cls: "w5" }, { t: "0" }, { t: "空格 (选首选词)", cls: "w8" }, { t: "发送", cls: "w5 send" }]
+  ] : [
+    "QWERTYUIOP".split("").map((c) => ({ t: c })),
+    [..."ASDFGHJKL".split("").map((c) => ({ t: c })), { t: "⌫ 退格", cls: "w6 bksp" }],
+    [{ t: imeCn ? "拼 · 中文" : "EN · 英文", cls: imeCn ? "w6 mode-cn" : "w6 mode-en" }, ..."ZXCVBNM".split("").map((c) => ({ t: c })), { t: "，" }, { t: "。" }],
+    [{ t: "123", cls: "w3" }, { t: "空格 (选首选词)", cls: "w9" }, { t: "发送", cls: "w5 send" }]
+  ];
+
+  rows.forEach((r) => {
+    const rowEl = document.createElement("div");
+    rowEl.className = "kb-row";
+    r.forEach((k) => {
+      const btn = document.createElement("div");
+      btn.className = "kb-key " + (k.cls || "");
+      btn.textContent = k.t;
+      btn.onclick = () => onKbdKey(k.t);
+      rowEl.appendChild(btn);
+    });
+    grid.appendChild(rowEl);
+  });
+}
+
+function onKbdKey(txt) {
+  const ta = document.getElementById("kbdTa");
+  if (txt === "123") { kbdNumMode = true; renderKbdGrid(); return; }
+  if (txt === "返回") { kbdNumMode = false; renderKbdGrid(); return; }
+  if (txt === "拼 · 中文" || txt === "EN · 英文") {
+    imeCn = !imeCn;
+    pyBuf = "";
+    candPage = 0;
+    renderKbdGrid();
+    renderCandBar();
+    return;
+  }
+  if (txt.includes("退格")) {
+    if (pyBuf.length > 0) {
+      pyBuf = pyBuf.slice(0, -1);
+      candPage = 0;
+      renderCandBar();
+    } else {
+      ta.value = Array.from(ta.value).slice(0, -1).join("");
+    }
+    return;
+  }
+  if (txt.startsWith("空格")) {
+    if (imeCn && pyBuf) {
+      const first = lookupPinyin(pyBuf)[0] || pyBuf;
+      ta.value += first;
+      pyBuf = "";
+      candPage = 0;
+      renderCandBar();
+    } else {
+      ta.value += " ";
+    }
+    return;
+  }
+  if (txt === "发送") {
+    if (pyBuf) {
+      ta.value += lookupPinyin(pyBuf)[0] || pyBuf;
+      pyBuf = "";
+    }
+    const msg = ta.value.trim();
+    ta.value = "";
+    closeKbdModal();
+    if (msg) dispatchPrompt(msg, "键盘指令已发送");
+    return;
+  }
+  if (imeCn && /^[A-Z]$/.test(txt)) {
+    if (pyBuf.length < 24) {
+      pyBuf += txt.toLowerCase();
+      candPage = 0;
+      renderCandBar();
+    }
+  } else {
+    ta.value += /^[A-Z]$/.test(txt) ? txt.toLowerCase() : txt;
+  }
+}
+
+function emptyKbd() {
+  document.getElementById("kbdTa").value = "";
+  pyBuf = "";
+  candPage = 0;
+  renderCandBar();
+}
+
+function openKbdModal() {
+  renderKbdGrid();
+  renderCandBar();
+  document.getElementById("kbdModal").classList.add("open");
+}
+function closeKbdModal() { document.getElementById("kbdModal").classList.remove("open"); }
+
+/* 初始演示内容 */
+document.getElementById("logCard").textContent =
+  "【HERMES · 结论】 [verified]\n" +
+  "已按最新确认收敛为主题 B（暗森琥珀毛玻璃）：\n" +
+  "• 右上角布局统一：实时时钟 · Wi-Fi 连接图标 · — 最小化 · ✕ 关闭（与音乐播放器同坐标）\n" +
+  "• 左栏顺序调整为：会话 → 指令 → 自动，底部「功能」可同时自由调节屏幕亮度与整机音量（联动后台音乐）\n" +
+  "• 右下语音按钮取消文字，改由「暖琥珀(空闲波形) / 翡翠绿(收音·完成) / 珊瑚红(执行中可中止)」色块直觉区分\n" +
+  "────────────────────────────────────────\n";
+
+renderJobs();
+renderCmds();
+setBrightness(85);
+setVolume(75);
+simState("idle");
+</script>
+</body>
+</html>
