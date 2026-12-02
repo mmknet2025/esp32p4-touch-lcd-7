@@ -1,0 +1,23 @@
+menu "Hermes Terminal"
+
+    config HERMES_TERMINAL_HOST
+        string "Hermes host (LAN IP)"
+        default "192.168.5.32"
+
+    config HERMES_TERMINAL_PORT
+        int "Hermes api_server port"
+        default 8642
+
+    config HERMES_TERMINAL_KEY
+        string "API_SERVER_KEY"
+        default ""
+
+    config HERMES_TERMINAL_SESSION
+        string "Session id (created on first send if empty)"
+        default "tablet"
+
+    config HERMES_VOICE_PORT
+        int "Voice bridge port (STT/Hermes/TTS)"
+        default 8643
+
+endmenu

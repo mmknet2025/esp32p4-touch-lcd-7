@@ -1,0 +1,17 @@
+dependencies:
+  idf: ">=6.0"
+  waveshare/waveshare_boards: "0.3.7"
+  # Brookesia 0.8 服务层（agent_xiaozhi 走 components/ 本地覆盖，锁 esp_xiaozhi 0.2.0）
+  espressif/brookesia_service_audio: "0.8.3"
+  espressif/brookesia_mcp_utils: "0.8.0"
+  espressif/esp_xiaozhi: "0.2.0"
+  espressif/mcp-c-sdk: "2.2.0"
+  # 音频前端（胶水层包装的现役资产）
+  espressif/esp_codec_dev: "2.0.0-beta5"
+  espressif/esp-sr: "2.6.2"
+  espressif/esp_audio_codec: "2.6.2"
+  espressif/esp_audio_effects: "1.4.5"
+  chmorgan/esp-audio-player: "2.0.1"
+  # 网络链（与现役一致）
+  espressif/esp_hosted: "3.1.0"
+  espressif/esp_wifi_remote: "1.6.5"

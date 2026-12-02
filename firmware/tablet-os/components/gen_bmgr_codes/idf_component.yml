@@ -1,0 +1,3 @@
+dependencies:
+  espressif/esp_lcd_ili9881c: ^1.1.0
+  espressif/esp_lcd_touch_gt911: 1.2.2

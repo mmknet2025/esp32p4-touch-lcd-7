@@ -41,7 +41,7 @@ SUMS_TMP="$TMP_DIR/SHA256SUMS"
 TS="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S %Z')"
 
 {
-  echo "# ESP32-P4 平板三仓全量备份清单"
+  echo "# ESP32-P4 平板三仓全量备份清单 (v0.8.0 主仓: esp32p4-touch-lcd-7/firmware/tablet-os)"
   echo "# 生成时间: $TS"
   echo "# 说明: 仅包含已提交 Git 历史与归档固件，不含 .env / 密钥文件"
   echo ""
