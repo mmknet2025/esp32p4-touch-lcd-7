@@ -54,3 +54,26 @@ bash ~/workspace/esp32p4-touch-lcd-7/scripts/backup-to-nas.sh
 5. **LVGL 9.6 线程安全与 PSRAM 栈**：后台服务回调禁止直调 `lv_*`（走状态快照 + `lv_timer` 或严格持 `board_display_lock`）；PSRAM 栈任务（含 LVGL 与 `fb_server`）严禁执行 Flash/NVS 读写操作。
 6. **内部 DMA 内存红线**：`firmware/tablet-os/CMakeLists.txt` 钉死 `BOARD_DISPLAY_LVGL_BUFFER_HEIGHT=20`；每次验收必查串口 `heartbeat: internal DMA`，确保稳态 `free >= 60 KB`、`largest >= 32 KB`。
 7. **汇报格式与归档门禁**：汇报严格走「**结论 → 实测数据/代码证据 → 下一步待确认项**」；重要里程碑先本地提交代码仓、归档 `.bin` + `SHA256SUMS` 至 `~/workspace/firmware-archive/`、同步 `~/Gulong_Vault` 并过双审计（`vault_audit_v2.py --live` 与 `vault-link-audit.py --all --strict`），最后跑 `scripts/backup-to-nas.sh`（未经明确指令不 `git push`）。
+
+---
+
+## 4. 资料参考源与官方检索入口（动手前先查，禁盲猜）
+
+1. **乐鑫官方 MCP 与在线检索工具（排错 / 查 API 首选）**：
+   - `espressif-docs` MCP（`search_espressif_sources`）：ESP32-P4 Datasheet / TRM / ESP-IDF 编程指南 / 硬件设计指南。
+   - `espressif-engineering` MCP（`ts_skill_list` → `ts_skill_get`）：官方技术支持排障 SOP。
+   - `esp-idf-tools` MCP（`idf.py mcp-server`，已与现役 IDF v6.1.1 对齐，可传 `project_dir` 操作 `firmware/tablet-os/`）。
+   - `deepwiki` / `context7` MCP：检索开源仓源码与 LVGL 9.6 API 文档。
+2. **ESP-Brookesia 0.8 & 小智权威源**：
+   - 官方文档：<https://docs.espressif.com/projects/esp-brookesia>（`service/agent/xiaozhi.html`、`service/audio`、`utils/mcp_utils`、`system/super/architecture.html`）
+   - 官方仓与编排范本：<https://github.com/espressif/esp-brookesia>（`examples/agent/chatbot/main/` 为唤醒与服务编排权威参照）
+   - 组件注册表：<https://components.espressif.com/>（`espressif/brookesia_service_audio`、`espressif/brookesia_agent_xiaozhi`、`espressif/esp_xiaozhi`、`espressif/esp_hosted`、`waveshare/waveshare_boards`、`78/xiaozhi-fonts`）
+   - 官方小智固件对照：<https://github.com/78/xiaozhi-esp32>（本机对照仓 `~/workspace/xiaozhi-esp32`）
+3. **Waveshare 7 寸硬件与板级参考源**：
+   - 产品 Wiki 与原理图：<https://docs.waveshare.net/ESP32-P4-WIFI6-Touch-LCD-X/>
+   - 官方板仓：<https://github.com/waveshareteam/ESP32-P4-WIFI6-Touch-LCD-X>（本机只读镜像 `upstream/board-repo/`）
+4. **LVGL 9.6 文档**：
+   - <https://docs.lvgl.io/9.6/>
+5. **本机 `~/Gulong_Vault` 全套项目档案**：
+   - `40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/`：`DEV-GUIDE.md`、`manifest.md`、`firmware-components.md`、`ai-tooling.md`、`hermes-terminal-app.md`、`music-player-app.md`、`voice-stream-design.md`
+   - `40_Projects/ESP32-P4-Brookesia0.8-服务化/`：`manifest.md`、`architecture-decisions-and-plan.md`、`visionos-glass-ui-spec.md`、`phase2-implementation-audit.md`、`conversation-runtime-issue.md`、`phase3-app-integration-plan.md`、`spike1-dependency-validation.md`

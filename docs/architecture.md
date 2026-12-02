@@ -72,3 +72,15 @@
 2. **PSRAM 栈与 Flash 隔离**：LVGL 与 `fb_server` 任务均使用 PSRAM 栈，严禁在 LVGL 回调或 PSRAM 栈任务中直接读写 Flash / NVS。
 3. **密钥零进包**：`API_SERVER_KEY` / `DASHSCOPE_API_KEY` 仅存主机 `~/.hermes/.env`，由 `build.sh` 编译后自动正则扫描确保 0 命中。
 4. **三处上游补丁自动化**：由 `scripts/patch-deps.sh` 在每次 `build.sh` 前幂等应用（触摸 I2C `50ms` 超时、I2S TX DMA 描述符 `6→12`、`agent_manager` 动态采样率补丁）。
+
+---
+
+## 5. 官方参考源与上游对照
+
+| 架构层级 | 权威在线参考源 | 本机对照 / 镜像路径 |
+|---|---|---|
+| 硬件与板级 BSP | [Waveshare LCD-X Wiki](https://docs.waveshare.net/ESP32-P4-WIFI6-Touch-LCD-X/) · [waveshareteam/ESP32-P4-WIFI6-Touch-LCD-X](https://github.com/waveshareteam/ESP32-P4-WIFI6-Touch-LCD-X) | `upstream/board-repo/`（只读镜像） |
+| Brookesia 0.8 & 小智 | [ESP-Brookesia Docs](https://docs.espressif.com/projects/esp-brookesia) · [espressif/esp-brookesia](https://github.com/espressif/esp-brookesia) · [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) | `~/workspace/xiaozhi-esp32` |
+| 托管组件版本源 | [ESP Component Registry](https://components.espressif.com/)（`brookesia_*` / `esp_xiaozhi` / `esp_hosted` / `waveshare_boards`） | `firmware/tablet-os/dependencies.lock` |
+| LVGL 9.6 UI 层 | [LVGL 9.6 Docs](https://docs.lvgl.io/9.6/) | `docs/visionos-glass-current.html` |
+| 工具链与排障检索 | 乐鑫 MCP 三件套（`espressif-docs` / `espressif-engineering` / `esp-idf-tools`）+ `deepwiki` / `context7` | `~/Gulong_Vault/40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/ai-tooling.md` |
