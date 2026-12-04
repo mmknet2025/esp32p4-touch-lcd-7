@@ -1,6 +1,7 @@
 #include "ui_shell.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -136,9 +137,12 @@ struct UiWidgets {
     lv_obj_t *cc_cov_img = nullptr;
     lv_image_dsc_t mini_cov_dsc{};
     lv_image_dsc_t cc_cov_dsc{};
-    uint8_t *mini_cov_buf[2] = {nullptr, nullptr};
-    uint8_t *cc_cov_buf[2] = {nullptr, nullptr};
-    uint8_t active_cover_slot = 0;
+    /* 3 槽轮转：写侧永远跳过「正在被 LVGL 显示」的槽，保证显示中的缓冲不被覆盖
+       （2 槽时交替写会改写正在渲染的那块 → 半张封面 / 撕裂）。 */
+    uint8_t *mini_cov_buf[3] = {};
+    uint8_t *cc_cov_buf[3] = {};
+    std::atomic<uint8_t> active_cover_slot{0};   /* 写侧 publish：最近一次写完的槽 */
+    std::atomic<uint8_t> cover_read_slot{0};     /* 读侧 publish：LVGL 当前显示中的槽 */
     bool mini_visible = false;
 
     // Bottom XiaoZhi Voice Capsule (on lv_layer_top, hidden in Slept/LocalPlaying)
@@ -588,7 +592,9 @@ static void refresh_timer_cb(lv_timer_t *)
     }
 
     if (cover_dirty) {
-        if (cover_has_art && g_ui.mini_cov_buf[cover_slot] && g_ui.cc_cov_buf[cover_slot]) {
+        /* 读侧登记：告诉写侧「这个槽正在被 LVGL 显示」，写侧据此跳过，避免覆盖正在渲染的缓冲。 */
+        if (cover_has_art) g_ui.cover_read_slot.store(cover_slot, std::memory_order_release);
+        if (cover_has_art && cover_slot < 3 && g_ui.mini_cov_buf[cover_slot] && g_ui.cc_cov_buf[cover_slot]) {
             if (g_ui.mini_cov_img) {
                 std::memset(&g_ui.mini_cov_dsc, 0, sizeof(g_ui.mini_cov_dsc));
                 g_ui.mini_cov_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
@@ -709,10 +715,22 @@ static lv_obj_t *make_icon_btn(lv_obj_t *parent, int w, int h, int radius,
 
 }  // namespace
 
+/* LVGL 显示锁的极简 RAII：init() 里任何提前 return / 异常路径都自动解锁，
+   避免一次早退就让 LVGL 任务永久死锁（原实现从 715 行持锁到 1418 行，全靠人工配对）。 */
+struct DisplayLockGuard {
+    bool locked = false;
+    explicit DisplayLockGuard(int32_t timeout_ms) { locked = board_display_lock(timeout_ms); }
+    ~DisplayLockGuard() { if (locked) board_display_unlock(); }
+    DisplayLockGuard(const DisplayLockGuard &) = delete;
+    DisplayLockGuard &operator=(const DisplayLockGuard &) = delete;
+    bool ok() const { return locked; }
+};
+
 bool init(lv_display_t *disp, const lv_font_t *zh_font, Actions actions)
 {
     if (!disp) return false;
-    if (!board_display_lock(-1)) {
+    DisplayLockGuard display_lock(-1);
+    if (!display_lock.ok()) {
         ESP_LOGE(TAG, "Failed to lock LVGL display");
         return false;
     }
@@ -1420,7 +1438,7 @@ bool init(lv_display_t *disp, const lv_font_t *zh_font, Actions actions)
     }, LV_EVENT_CLICKED, nullptr);
 
     g_ui.refresh_timer = lv_timer_create(refresh_timer_cb, 100, nullptr);
-    board_display_unlock();
+    /* 锁由 DisplayLockGuard 在函数返回时自动释放（原先此处手工 board_display_unlock()） */
     ESP_LOGI(TAG, "VisionOS ui_shell initialized (zh_font=%s)", zh_font ? "puhui30" : "montserrat24");
     return true;
 }
@@ -1523,7 +1541,14 @@ void sync_music_cover(const uint8_t *src_rgb565, int src_w, int src_h)
         g_snap.cover_dirty = true;
         return;
     }
-    uint8_t next = g_ui.active_cover_slot ^ 1U;
+    /* 选一个既不等于「当前显示槽」也不等于「读侧登记槽」的缓冲：
+       三槽轮转让这两者之外永远有第三块可写，显示中的像素不会被 app_main 改写。 */
+    const uint8_t cur = g_ui.active_cover_slot.load(std::memory_order_relaxed);
+    const uint8_t reading = g_ui.cover_read_slot.load(std::memory_order_acquire);
+    uint8_t next = static_cast<uint8_t>((cur + 1) % 3);
+    while (next == reading || next == cur) {
+        next = static_cast<uint8_t>((next + 1) % 3);
+    }
     if (!g_ui.mini_cov_buf[next]) {
         g_ui.mini_cov_buf[next] = static_cast<uint8_t *>(
             heap_caps_aligned_alloc(16, 96 * 96 * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));

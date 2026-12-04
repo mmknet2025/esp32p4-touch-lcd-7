@@ -2,6 +2,7 @@
 import argparse
 import os
 import re
+import urllib.parse
 import urllib.request
 from PIL import Image
 
@@ -11,9 +12,19 @@ except ImportError:
     np = None
     from array import array
 
-DEFAULT_LOG = "/home/mmknet/.gemini/antigravity/brain/32059a33-c076-43cf-b340-1899555b98c4/scratch/serial_live.log"
-DEFAULT_OUT = "/home/mmknet/.gemini/antigravity/brain/32059a33-c076-43cf-b340-1899555b98c4/scratch/screen_live.png"
-DEFAULT_CROP = "/home/mmknet/.gemini/antigravity/brain/32059a33-c076-43cf-b340-1899555b98c4/scratch/screen_topright.png"
+# 默认输出到当前目录：原先 3 个默认路径硬编码到其它工具的 scratch 目录（~/.gemini/...），
+# 换机器或清理那次会话后脚本直接失败。串口日志路径改为可选（P4_SERIAL_LOG）。
+DEFAULT_LOG = os.environ.get("P4_SERIAL_LOG", "")
+DEFAULT_OUT = "screen.png"
+DEFAULT_CROP = "screen_topright.png"
+DEFAULT_TOKEN = "p4tablet-fb"
+
+
+def ensure_parent(path: str) -> None:
+    """输出到当前目录时 dirname 为空，makedirs('') 会抛错；这里显式跳过。"""
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
 
 
 def detect_ip(log_path: str) -> str:
@@ -31,12 +42,15 @@ def main():
     parser.add_argument("ip", nargs="?", default=None, help="Board IP (optional)")
     parser.add_argument("out_png", nargs="?", default=DEFAULT_OUT, help="Output PNG path")
     parser.add_argument("--crop-out", default=DEFAULT_CROP, help="Top-right 2x crop PNG path")
+    parser.add_argument("--token", default=os.environ.get("P4_FB_TOKEN", DEFAULT_TOKEN),
+                        help="fb_server token (must match firmware FB_SERVER_TOKEN)")
     args = parser.parse_args()
 
     ip = args.ip or detect_ip(DEFAULT_LOG)
-    url = f"http://{ip}:8080/fb.raw"
+    url = f"http://{ip}:8080/fb.raw?token={urllib.parse.quote(args.token, safe='')}"
     print(f"Fetching {url} ...")
-    with urllib.request.urlopen(url, timeout=20) as resp:
+    req = urllib.request.Request(url, headers={"X-FB-Token": args.token})
+    with urllib.request.urlopen(req, timeout=20) as resp:
         w = int(resp.headers.get("X-Width", "720"))
         h = int(resp.headers.get("X-Height", "1280"))
         bpp = int(resp.headers.get("X-Bpp", "16"))
@@ -85,12 +99,12 @@ def main():
     elif rot == 180:
         img = img.transpose(Image.Transpose.ROTATE_180)
 
-    os.makedirs(os.path.dirname(args.out_png), exist_ok=True)
+    ensure_parent(args.out_png)
     img.save(args.out_png)
 
     crop = img.crop((800, 0, 1280, 260))
     crop_2x = crop.resize((crop.width * 2, crop.height * 2), Image.Resampling.LANCZOS)
-    os.makedirs(os.path.dirname(args.crop_out), exist_ok=True)
+    ensure_parent(args.crop_out)
     crop_2x.save(args.crop_out)
 
     print(f"Saved full: {args.out_png} ({img.width}x{img.height})")

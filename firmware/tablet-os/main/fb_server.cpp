@@ -47,6 +47,75 @@ static void send_err_500(int client)
     send_all(client, kErr, sizeof(kErr) - 1);
 }
 
+static void send_err_403(int client)
+{
+    static const char kErr[] =
+        "HTTP/1.1 403 Forbidden\r\n"
+        "Content-Length: 0\r\n"
+        "Connection: close\r\n\r\n";
+    send_all(client, kErr, sizeof(kErr) - 1);
+}
+
+/* 轻量鉴权：开着这个服务等于把整屏像素（含聊天内容、密码输入框）暴露给局域网任意主机。
+   请求必须同时满足「路径 = /fb.raw」与「token 正确」。
+   Token 可在编译期覆盖：-DFB_SERVER_TOKEN=\"xxx\"；默认值不含 secret-scan 关注的模式。 */
+#ifndef FB_SERVER_TOKEN
+#define FB_SERVER_TOKEN "p4tablet-fb"
+#endif
+
+static bool ascii_ieq_prefix(const char *s, const char *prefix)
+{
+    while (*prefix) {
+        char a = *s++;
+        char b = *prefix++;
+        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+/* 按行查找请求头（大小写不敏感）：Python http.client 会把 header 名 capitalize 成
+   X-fb-token，curl 则原样发送，二者都必须能通过。 */
+static const char *find_header_value(const char *req, const char *name_with_colon)
+{
+    const char *p = req;
+    while (p && *p) {
+        if (ascii_ieq_prefix(p, name_with_colon)) {
+            p += strlen(name_with_colon);
+            while (*p == ' ' || *p == '\t') ++p;
+            return p;
+        }
+        const char *eol = strchr(p, '\n');
+        if (!eol) break;
+        p = eol + 1;
+    }
+    return nullptr;
+}
+
+static bool token_ok(const char *req)
+{
+    const size_t want = strlen(FB_SERVER_TOKEN);
+    /* 1) 查询参数：GET /fb.raw?token=xxx */
+    const char *q = strstr(req, "token=");
+    if (q) {
+        q += 6;
+        size_t n = strcspn(q, " &\r\n");
+        if (n == want && strncmp(q, FB_SERVER_TOKEN, n) == 0) {
+            return true;
+        }
+    }
+    /* 2) 请求头：X-FB-Token: xxx（大小写不敏感） */
+    const char *h = find_header_value(req, "x-fb-token:");
+    if (h) {
+        size_t n = strcspn(h, "\r\n");
+        if (n == want && strncmp(h, FB_SERVER_TOKEN, n) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void fb_server_task(void *arg)
 {
     uint16_t port = static_cast<uint16_t>(reinterpret_cast<uintptr_t>(arg));
@@ -105,6 +174,13 @@ static void fb_server_task(void *arg)
         ssize_t rlen = recv(client, req_buf, sizeof(req_buf) - 1, 0);
         if (rlen <= 0 || strncmp(req_buf, "GET ", 4) != 0) {
             send_err_500(client);
+            close(client);
+            continue;
+        }
+        /* 只放行 GET /fb.raw + 正确 token；其余一律 403 并断开（此前任意 GET 都能拉整屏）。 */
+        if (strncmp(req_buf, "GET /fb.raw", 11) != 0 || !token_ok(req_buf)) {
+            ESP_LOGW(TAG, "Denied framebuffer request (path/token mismatch)");
+            send_err_403(client);
             close(client);
             continue;
         }

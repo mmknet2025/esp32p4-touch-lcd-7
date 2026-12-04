@@ -607,6 +607,9 @@ void open(const OpenConfig &cfg)
     lv_textarea_set_placeholder_text(s_ime.ta, cfg.placeholder ? cfg.placeholder : "请输入...");
     lv_textarea_set_text(s_ime.ta, cfg.initial_text ? cfg.initial_text : "");
     lv_textarea_set_cursor_pos(s_ime.ta, LV_TEXTAREA_CURSOR_LAST);
+    /* 密码掩码：Wi-Fi 密码等场景显示为圆点；普通输入显式关掉，避免上一次会话的状态残留。
+       注意必须在 set_text 之后再设置，否则初始文本会以明文渲染一帧。 */
+    lv_textarea_set_password_mode(s_ime.ta, cfg.mode == Mode::WifiPassword);
 
     lv_obj_clean(s_ime.chips_row);
     if (cfg.quick_chips && cfg.quick_chip_count > 0) {
