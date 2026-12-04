@@ -1,9 +1,10 @@
 dependencies:
   idf: ">=6.0"
-  waveshare/waveshare_boards: "0.3.7"
+  waveshare/waveshare_boards: "0.3.9"
   # Brookesia 0.8 服务层（agent_xiaozhi 走 components/ 本地覆盖，锁 esp_xiaozhi 0.2.0）
   espressif/brookesia_service_audio: "0.8.3"
   espressif/brookesia_mcp_utils: "0.8.0"
+  espressif/brookesia_lib_utils: "0.8.5"
   espressif/esp_xiaozhi: "0.2.0"
   espressif/mcp-c-sdk: "2.2.0"
   # 音频前端（胶水层包装的现役资产）
@@ -15,3 +16,13 @@ dependencies:
   # 网络链（与现役一致）
   espressif/esp_hosted: "3.1.0"
   espressif/esp_wifi_remote: "1.6.5"
+  # 2026-12-04 依赖审计 A 批（用户批准）：三项约束已放行的升级
+  # usb_host_uac 1.5.1：esp_codec_dev 钉 ^1.5.0 已放行；显式钉住防 lock 回退。
+  #   本机 CONFIG_CODEC_UAC_SUPPORT 未开，属仓库整洁，无运行时收益。
+  # esp_h264 1.5.1：走 esp_video 官方解钉开关
+  #   CONFIG_ESP_VIDEO_USE_CUSTOMIZED_ESP_H264_VERSION=y（见 sdkconfig.defaults），
+  #   开关一开 esp_video 的 1.4.* 约束因 matches 条件不成立而整条跳过。
+  #   1.5.1 修 P4 h264bsdExtractNalUnit store-fault 与 DMA 复位挂总线；
+  #   本机 HW H264 设备未启用，为将来开编码预置。
+  espressif/usb_host_uac: "1.5.1"
+  espressif/esp_h264: "1.5.1"
