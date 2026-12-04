@@ -126,9 +126,11 @@ static lv_display_t *board_display_lvgl_init(void)
      * logical width (1280) instead of the panel width (720) used by 0.7.9: 50 rows became
      * 128 KB internal RAM (+56 KB), exhausting the internal DMA pool so esp-aes could not
      * allocate TLS DMA descriptors and MusicPlayer stuck at "connecting to Xiaozhi cloud".
-     * 25 rows -> 64 KB, below the 0.7.9 baseline (72 KB). Verified by A/B flash + serial. */
+     * 现役口径：20 行 = 1280 × 20 × 2 = 50 KB（由根 CMakeLists.txt 的
+     * add_compile_definitions(BOARD_DISPLAY_LVGL_BUFFER_HEIGHT=20) 统一钉死；
+     * 30 行 = 75 KB、50 行 = 125 KB 都会挤干内部 DMA）。Verified by A/B flash + serial. */
 #ifndef BOARD_DISPLAY_LVGL_BUFFER_HEIGHT
-#define BOARD_DISPLAY_LVGL_BUFFER_HEIGHT 25
+#define BOARD_DISPLAY_LVGL_BUFFER_HEIGHT 20
 #endif
     disp_cfg.profile.buffer_height = BOARD_DISPLAY_LVGL_BUFFER_HEIGHT;
     lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);

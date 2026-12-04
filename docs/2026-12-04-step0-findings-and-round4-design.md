@@ -292,7 +292,7 @@ if (!in_xz_turn) playLocalIndex(match);
 
 | # | 文件 / 函数 | 改动 | 对应方向 |
 |---|---|---|---|
-| **5** | **`patches/0004-esp-audio-player-stop-from-pause-idle.patch`** + `scripts/patch-deps.sh` | **根治底层**：`audio_player.cpp:311-314` 拆开 STOP 与 PLAY 两支——STOP 支先 `xQueueReceive` 消费事件，再 `if (i->state == AUDIO_PLAYER_STATE_PAUSE) set_state(i, AUDIO_PLAYER_STATE_IDLE);`，然后 `goto clean_up`；**PLAY 支保持原样**（避免多发一次 Idle 触发 `onPlaybackStateChanged("Idle")` 的 auto-next 逻辑）。约 5 行 | **新增（必需）** |
+| **5** | **`patches/0004-esp-audio-player-stop-from-pause-idle.patch`** + `scripts/patch-deps.sh` | **根治底层**（**2026-12-04 已实测命中，勿再改**）：补丁实际落在 `audio_player.cpp` **`audio_task` 外层事件循环**的非播放分支 —— 在末尾 `else { // ignore other events when not playing }` 之前新增 `else if (AUDIO_PLAYER_REQUEST_STOP == audio_event.type)`，其中 `if (i->state == AUDIO_PLAYER_STATE_PAUSE) set_state(i, AUDIO_PLAYER_STATE_IDLE);`（补丁 hunk `@@ -426,6 +426,19 @@`）。**为何落点在外层**：`aplay()` 内层用 `xQueuePeek` 取事件、**不消费** STOP，停止请求会留到外层循环被本补丁消费；若把判断塞进 `aplay()` 内部则永远等不到该事件。约 13 行 | **已落地** |
 | 1a | `music_backend_08.cpp` `startDownloadAndPlayNetTrack` 捷径（`:2351-2363`） | 命中时**不再直接 `play_local_internal`**；若 `s_xz_paused_music` 为真 → 写 `s_xz_pending=PLAY_LOCAL` + `s_xz_pending_idx=local_match_idx`，与 `mcp_play_local` 完全同构；为假才直接播 | 方向 1 |
 | 1b | 同上 `:2341` / `:2359` / `:2415` | **摘除 fix4 加的 3 处 `s_xz_triggered_dl = false`**（改由方向 3 的回合级锁存接管，**禁止轮内清零**） | 方向 3 |
 | 2 | `main.cpp` Slept 分支（`:304-320`） | 严格互斥二选一：有 pending 音乐命令 → 只让 `on_agent_voice_state(false)` 消费执行，**绝不 Resume**；无 pending 且 `g_music_was_paused_for_turn` → 才 Resume。**摘除 fix5 的 `&& !had_pending` 写法**，改用 3 的锁存标志 | 方向 2 |

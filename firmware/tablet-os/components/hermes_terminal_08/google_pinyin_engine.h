@@ -4,7 +4,8 @@
 #include <stddef.h>
 
 /**
- * 轻量 Google Pinyin 解码核封装（基于 libgooglepinyin + dict Flash 分区只读 mmap VFS）。
+ * 轻量 Google Pinyin 解码核封装（基于 libgooglepinyin + dict Flash 分区**整块 esp_partition_read 进 PSRAM**，
+ * 经自建只读 VFS 暴露成文件；禁用 esp_partition_mmap，见 AGENTS.md 红线 4）。
  * 供自定义暗色座舱键盘直接调用，支持全拼连打、词组、整句、分词与候选翻页。
  */
 bool gp_ime_init(void);

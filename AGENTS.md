@@ -10,7 +10,7 @@
 - **主固件仓（`~/workspace/esp32p4-touch-lcd-7`, `master`, tag `v0.8.0`）**：
   - **正式版工程**：`firmware/tablet-os/`（完全自包含，不再依赖 `upstream/board-repo`）：
     - `main/`：`main.cpp`、`ui_shell.cpp/.hpp`、`fb_server.cpp/.hpp`、`assets/`
-    - `components/hermes_terminal_08/`：`hermes_terminal.cpp`、`glass_ime_08.cpp/.hpp`
+    - `components/hermes_terminal_08/`：`hermes_terminal.cpp`、`glass_ime_08.cpp/.hpp`、`google_pinyin_engine.cpp/.h`、`assets/`
     - `components/music_player_08/`：`music_player_08.cpp/.hpp`、`music_backend_08.cpp/.hpp`
     - `components/hal_glue/`：Brookesia 0.8 HAL 8 接口胶水与 `XiaozhiAudioProcessor`
     - `components/espressif__brookesia_agent_xiaozhi/`：本地覆盖（锁定 `esp_xiaozhi 0.2.0`）
@@ -48,7 +48,7 @@ bash ~/workspace/esp32p4-touch-lcd-7/scripts/backup-to-nas.sh
 ## 3. 核心开发纪律与硬件红线
 
 1. **先对齐再动手 & 两轮熔断**：涉及架构、状态机或跨模块改动前先只读查证；同一 Bug 两轮未定位根因立即停手输出「卡壳简报」交用户外审。
-2. **工具链与补丁**：`firmware/tablet-os/` 绑定 **ESP-IDF v6.1.1**（`$HOME/.espressif/tools/activate_idf_v6.1.1.sh`）；`managed_components` 禁止直接提交进 git，3 处必需补丁由 `scripts/patch-deps.sh` + `firmware/tablet-os/patches/` 幂等托管。
+2. **工具链与补丁**：`firmware/tablet-os/` 绑定 **ESP-IDF v6.1.1**（`$HOME/.espressif/tools/activate_idf_v6.1.1.sh`）；`managed_components` 禁止直接提交进 git，**4 处必需补丁**由 `scripts/patch-deps.sh` 幂等托管 —— 其中 2 处是 `firmware/tablet-os/patches/` 下的 `.patch`（`0001` agent_manager 采样率重配、`0004` audio-player PAUSE→STOP→IDLE），另 2 处是脚本内联替换（`dev_lcd_touch_sub_i2c.c` I2C 50 ms、`periph_i2s.c` TX DMA 描述符 6→12）。
 3. **禁止密钥进 `.bin`**：`API_SERVER_KEY` / `DASHSCOPE_API_KEY` 只留主机 `~/.hermes/.env`，编译后必须通过 `Secret scan: 0 hits (OK)`。
 4. **分区与 Quad Flash 16 MB 门禁**：严禁改动 `partitions.csv` 或擦写 `nvs`/`storage`/`dict`；超过 16 MB 的 `dict` 分区（`0x1200000`）必须用 `esp_partition_read` 读入 PSRAM，禁止 `esp_partition_mmap`。
 5. **LVGL 9.6 线程安全与 PSRAM 栈**：后台服务回调禁止直调 `lv_*`（走状态快照 + `lv_timer` 或严格持 `board_display_lock`）；PSRAM 栈任务（含 LVGL 与 `fb_server`）严禁执行 Flash/NVS 读写操作。

@@ -275,11 +275,6 @@ bool XiaozhiAudioProcessor::enableWakeWord(bool enable)
     }
 
     if (enable) {
-        SemaphoreLock output_lock(output_mutex_);
-        if (output_lock) {
-            wake_word_cache_size_ = 0;
-            wake_word_cache_write_ = 0;
-        }
         afe_iface_->enable_wakenet(afe_data_);
         xEventGroupSetBits(event_group_, EVENT_WAKE_WORD_ENABLED);
     } else {
@@ -365,38 +360,6 @@ bool XiaozhiAudioProcessor::isReady() const
 size_t XiaozhiAudioProcessor::getFeedFrames() const
 {
     return feed_frames_.load();
-}
-
-bool XiaozhiAudioProcessor::takeWakeWordPcm(std::vector<int16_t> &pcm)
-{
-    SemaphoreLock output_lock(output_mutex_);
-    if (!output_lock || wake_word_cache_.empty() ||
-            wake_word_cache_size_ == 0) {
-        pcm.clear();
-        return false;
-    }
-
-    const size_t capacity = wake_word_cache_.size();
-    const size_t oldest =
-        (wake_word_cache_write_ + capacity - wake_word_cache_size_) % capacity;
-    pcm.resize(wake_word_cache_size_);
-    const size_t first =
-        std::min(wake_word_cache_size_, capacity - oldest);
-    std::copy_n(
-        wake_word_cache_.begin() + oldest,
-        first,
-        pcm.begin()
-    );
-    if (wake_word_cache_size_ > first) {
-        std::copy_n(
-            wake_word_cache_.begin(),
-            wake_word_cache_size_ - first,
-            pcm.begin() + first
-        );
-    }
-    wake_word_cache_size_ = 0;
-    wake_word_cache_write_ = 0;
-    return true;
 }
 
 void XiaozhiAudioProcessor::setWakeWordCallback(WakeWordCallback callback)
@@ -536,9 +499,6 @@ bool XiaozhiAudioProcessor::createAfe()
     input_buffer_.reserve(feed_frames_.load() * INPUT_CHANNELS * 2);
     output_buffer_.clear();
     output_buffer_.reserve(PCM_FRAME_SAMPLES * 2);
-    wake_word_cache_.assign(WAKE_WORD_CACHE_SAMPLES, 0);
-    wake_word_cache_size_ = 0;
-    wake_word_cache_write_ = 0;
     afe_iface_->print_pipeline(afe_data_);
     return true;
 }
@@ -573,9 +533,6 @@ void XiaozhiAudioProcessor::releaseResources()
     wakenet_model_name_.clear();
     input_buffer_.clear();
     output_buffer_.clear();
-    wake_word_cache_.clear();
-    wake_word_cache_size_ = 0;
-    wake_word_cache_write_ = 0;
     vad_speaking_.store(false);
 }
 
@@ -596,52 +553,6 @@ void XiaozhiAudioProcessor::resetIfInactive()
         }
     }
     afe_iface_->reset_buffer(afe_data_);
-}
-
-void XiaozhiAudioProcessor::cacheWakeWordPcm(
-    const afe_fetch_result_t *result
-)
-{
-    if (!result || !result->data || result->data_size <= 0 ||
-            wake_word_cache_.empty()) {
-        return;
-    }
-
-    const size_t capacity = wake_word_cache_.size();
-    const int16_t *data = result->data;
-    size_t samples =
-        static_cast<size_t>(result->data_size) / sizeof(int16_t);
-
-    SemaphoreLock output_lock(output_mutex_);
-    if (!output_lock) {
-        return;
-    }
-    if (samples >= capacity) {
-        data += samples - capacity;
-        samples = capacity;
-        std::copy_n(
-            data,
-            samples,
-            wake_word_cache_.begin()
-        );
-        wake_word_cache_size_ = capacity;
-        wake_word_cache_write_ = 0;
-        return;
-    }
-
-    const size_t first =
-        std::min(samples, capacity - wake_word_cache_write_);
-    std::copy_n(data, first, wake_word_cache_.begin() + wake_word_cache_write_);
-    if (samples > first) {
-        std::copy_n(
-            data + first,
-            samples - first,
-            wake_word_cache_.begin()
-        );
-    }
-    wake_word_cache_write_ = (wake_word_cache_write_ + samples) % capacity;
-    wake_word_cache_size_ =
-        std::min(capacity, wake_word_cache_size_ + samples);
 }
 
 void XiaozhiAudioProcessor::handlePcm(const afe_fetch_result_t *result)
@@ -695,7 +606,6 @@ void XiaozhiAudioProcessor::handleWakeWord(const afe_fetch_result_t *result)
     if (!result || !event_group_) {
         return;
     }
-    cacheWakeWordPcm(result);
     if (result->wakeup_state != WAKENET_DETECTED) {
         return;
     }

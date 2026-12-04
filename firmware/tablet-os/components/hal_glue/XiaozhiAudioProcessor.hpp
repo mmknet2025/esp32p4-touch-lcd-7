@@ -69,7 +69,6 @@ public:
     size_t getFeedFrames() const;
 
     /** Move the most recent two seconds of WakeNet output into pcm. */
-    bool takeWakeWordPcm(std::vector<int16_t> &pcm);
 
     void setWakeWordCallback(WakeWordCallback callback);
     void setPcmFrameCallback(PcmFrameCallback callback);
@@ -88,7 +87,6 @@ private:
     static constexpr float STRICT_WAKE_WORD_THRESHOLD = 0.65f;
     static constexpr uint32_t PROCESS_TASK_STACK_SIZE = 8 * 1024;
     static constexpr UBaseType_t PROCESS_TASK_PRIORITY = 3;
-    static constexpr size_t WAKE_WORD_CACHE_SAMPLES = SAMPLE_RATE * 2;
 
     mutable SemaphoreHandle_t lifecycle_mutex_ = nullptr;
     mutable SemaphoreHandle_t afe_mutex_ = nullptr;
@@ -112,9 +110,6 @@ private:
     std::string wakenet_model_name_;
     std::vector<int16_t> input_buffer_;
     std::vector<int16_t> output_buffer_;
-    std::vector<int16_t> wake_word_cache_;
-    size_t wake_word_cache_size_ = 0;
-    size_t wake_word_cache_write_ = 0;
     std::array<int16_t, PCM_FRAME_SAMPLES> callback_frame_{};
     std::atomic<bool> vad_speaking_{false};
 
@@ -125,7 +120,6 @@ private:
     bool createAfe();
     void releaseResources();
     void resetIfInactive();
-    void cacheWakeWordPcm(const afe_fetch_result_t *result);
     void handlePcm(const afe_fetch_result_t *result);
     void handleWakeWord(const afe_fetch_result_t *result);
     void handleVoice(const afe_fetch_result_t *result);

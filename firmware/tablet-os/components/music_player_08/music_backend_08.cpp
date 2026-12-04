@@ -244,181 +244,6 @@ static const struct {
     {"sx_1055",    "陕西好听 1055 经典金曲", "FM 105.5 · 直连 MP3", "http://lhttp-hw.qtfm.cn/live/4885/64k.mp3"},
 };
 
-/* -------------------------------------------------------------------------- */
-/* PSRAM 边下边播 512KB 环形流 & FM 环形直播流（带引用计数，杜绝悬垂指针）      */
-/* -------------------------------------------------------------------------- */
-static constexpr size_t DL_RING_CAP = 524288;   /* 512KB 环形缓冲，替代整首歌线性 PSRAM */
-static constexpr size_t DL_HDR_CAP  = 4096;     /* 4KB 头缓存，供 MP3 ID3/首帧回读 */
-
-struct PsramDlStream {
-    SemaphoreHandle_t lock = nullptr;
-    SemaphoreHandle_t rd_sem = nullptr;
-    SemaphoreHandle_t wr_sem = nullptr;
-    uint8_t *ring = nullptr;
-    uint8_t hdr_cache[DL_HDR_CAP] = {};
-    size_t hdr_len = 0;
-    size_t head = 0;
-    size_t tail = 0;
-    size_t used = 0;
-    uint64_t logical_pos = 0;
-    size_t total_downloaded = 0;
-    size_t total_expected = 0;
-    bool eof = false;
-    bool aborted = false;
-    int ref_count = 1;
-};
-
-static PsramDlStream *dl_stream_create(size_t cap)
-{
-    (void)cap;  /* 固定环形缓冲，不再按整首歌大小线性占用 PSRAM */
-    auto *st = new (std::nothrow) PsramDlStream();
-    if (!st) return nullptr;
-    st->ring = (uint8_t *)heap_caps_malloc(DL_RING_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!st->ring) { delete st; return nullptr; }
-    st->lock = xSemaphoreCreateMutex();
-    st->rd_sem = xSemaphoreCreateBinary();
-    st->wr_sem = xSemaphoreCreateBinary();
-    if (!st->lock || !st->rd_sem || !st->wr_sem) {
-        if (st->lock) vSemaphoreDelete(st->lock);
-        if (st->rd_sem) vSemaphoreDelete(st->rd_sem);
-        if (st->wr_sem) vSemaphoreDelete(st->wr_sem);
-        heap_caps_free(st->ring);
-        delete st;
-        return nullptr;
-    }
-    return st;
-}
-
-static void dl_stream_addref(PsramDlStream *st)
-{
-    if (!st) return;
-    xSemaphoreTake(st->lock, portMAX_DELAY);
-    st->ref_count++;
-    xSemaphoreGive(st->lock);
-}
-
-static void dl_stream_release(PsramDlStream *st)
-{
-    if (!st) return;
-    xSemaphoreTake(st->lock, portMAX_DELAY);
-    int left = --st->ref_count;
-    xSemaphoreGive(st->lock);
-    if (left <= 0) {
-        if (st->ring) heap_caps_free(st->ring);
-        if (st->rd_sem) vSemaphoreDelete(st->rd_sem);
-        if (st->wr_sem) vSemaphoreDelete(st->wr_sem);
-        if (st->lock) vSemaphoreDelete(st->lock);
-        delete st;
-    }
-}
-
-static void dl_stream_abort(PsramDlStream *st)
-{
-    if (!st) return;
-    xSemaphoreTake(st->lock, portMAX_DELAY);
-    st->aborted = true;
-    xSemaphoreGive(st->lock);
-    xSemaphoreGive(st->rd_sem);
-    xSemaphoreGive(st->wr_sem);
-}
-
-static bool dl_stream_push(PsramDlStream *st, const uint8_t *data, size_t len)
-{
-    size_t off = 0;
-    while (off < len) {
-        xSemaphoreTake(st->lock, portMAX_DELAY);
-        if (st->aborted) { xSemaphoreGive(st->lock); return false; }
-        if (st->hdr_len < DL_HDR_CAP) {
-            size_t take = std::min(len - off, DL_HDR_CAP - st->hdr_len);
-            memcpy(st->hdr_cache + st->hdr_len, data + off, take);
-            st->hdr_len += take;
-            off += take;
-            st->total_downloaded += take;
-            xSemaphoreGive(st->lock);
-            xSemaphoreGive(st->rd_sem);
-            continue;
-        }
-        size_t free_sp = DL_RING_CAP - st->used;
-        if (free_sp > 0) {
-            size_t chunk = std::min(len - off, free_sp);
-            size_t first = std::min(chunk, DL_RING_CAP - st->head);
-            memcpy(st->ring + st->head, data + off, first);
-            if (chunk > first) memcpy(st->ring, data + off + first, chunk - first);
-            st->head = (st->head + chunk) % DL_RING_CAP;
-            st->used += chunk;
-            off += chunk;
-            st->total_downloaded += chunk;
-            xSemaphoreGive(st->lock);
-            xSemaphoreGive(st->rd_sem);
-        } else {
-            xSemaphoreGive(st->lock);
-            xSemaphoreTake(st->wr_sem, pdMS_TO_TICKS(50));
-        }
-    }
-    return true;
-}
-
-static int dl_readfn(void *cookie, char *dst, int n)
-{
-    auto *st = static_cast<PsramDlStream *>(cookie);
-    if (!st || n <= 0) return 0;
-    while (true) {
-        xSemaphoreTake(st->lock, portMAX_DELAY);
-        if (st->aborted) { xSemaphoreGive(st->lock); return 0; }
-        if (st->logical_pos < st->hdr_len) {
-            size_t take = std::min((size_t)n, st->hdr_len - (size_t)st->logical_pos);
-            memcpy(dst, st->hdr_cache + st->logical_pos, take);
-            st->logical_pos += take;
-            xSemaphoreGive(st->lock);
-            return (int)take;
-        }
-        if (st->used > 0) {
-            size_t take = std::min((size_t)n, st->used);
-            size_t first = std::min(take, DL_RING_CAP - st->tail);
-            memcpy(dst, st->ring + st->tail, first);
-            if (take > first) memcpy(dst + first, st->ring, take - first);
-            st->tail = (st->tail + take) % DL_RING_CAP;
-            st->used -= take;
-            st->logical_pos += take;
-            xSemaphoreGive(st->lock);
-            xSemaphoreGive(st->wr_sem);
-            return (int)take;
-        }
-        if (st->eof) { xSemaphoreGive(st->lock); return 0; }
-        xSemaphoreGive(st->lock);
-        xSemaphoreTake(st->rd_sem, pdMS_TO_TICKS(100));
-    }
-}
-
-static fpos_t dl_seekfn(void *cookie, fpos_t off, int whence)
-{
-    auto *st = static_cast<PsramDlStream *>(cookie);
-    if (!st) return (fpos_t)-1;
-    xSemaphoreTake(st->lock, portMAX_DELAY);
-    if (whence == SEEK_CUR && off == 0) {
-        fpos_t cur = (fpos_t)st->logical_pos;
-        xSemaphoreGive(st->lock);
-        return cur;
-    }
-    /* 环形缓冲仅允许尚未读过 hdr_cache 的情况下在头缓存内回 seek（供 MP3 探测首帧） */
-    if (whence == SEEK_SET && off >= 0 && (size_t)off <= st->hdr_len && st->logical_pos <= st->hdr_len) {
-        st->logical_pos = (uint64_t)off;
-        xSemaphoreGive(st->lock);
-        return off;
-    }
-    xSemaphoreGive(st->lock);
-    errno = ESPIPE;
-    return (fpos_t)-1;
-}
-
-static int dl_closefn(void *cookie)
-{
-    auto *st = static_cast<PsramDlStream *>(cookie);
-    dl_stream_abort(st);
-    dl_stream_release(st);
-    return 0;
-}
-
 static constexpr size_t RADIO_RING_CAP = 131072;
 static constexpr size_t RADIO_HDR_CAP  = 2048;    /* >= 2 * BUFSIZ，确保 is_mp3() 探测及回 seek 全落头缓存内 */
 
@@ -668,7 +493,6 @@ static std::string s_toast_msg;
 static bool s_toast_ok = true;
 static bool s_req_open_search = false;
 
-static PsramDlStream *s_cur_dl_stream = nullptr;
 static PsramRadioStream *s_cur_radio_stream = nullptr;
 static uint32_t s_stream_gen = 0;
 /* 最近一次「真正进入 Playing」时的代际号。Idle 回调靠它判断本条 Idle 属于哪一代，
@@ -758,11 +582,6 @@ static void sync_global_now_playing_locked()
 static void abort_active_streams_locked()
 {
     s_stream_gen++;
-    if (s_cur_dl_stream) {
-        dl_stream_abort(s_cur_dl_stream);
-        dl_stream_release(s_cur_dl_stream);
-        s_cur_dl_stream = nullptr;
-    }
     if (s_cur_radio_stream) {
         radio_stream_abort(s_cur_radio_stream);
         radio_stream_release(s_cur_radio_stream);
@@ -790,63 +609,6 @@ static bool file_exists_on_sd(const std::string &filename)
 /* 音频回调 & 后台守护任务（后台自动下一首 + 睡眠定时自动停播）                 */
 /* -------------------------------------------------------------------------- */
 static bool play_local_internal(int idx, const std::string &album_mid_hint, bool reset_streak = false);
-
-static void on_audio_player_cb(audio_player_cb_ctx_t *ctx)
-{
-    if (!ctx) return;
-    if (ctx->audio_event == AUDIO_PLAYER_CALLBACK_EVENT_PLAYING) {
-        if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-            s_playing = true;
-            s_paused = false;
-            sync_global_now_playing_locked();
-            xSemaphoreGive(s_mtx);
-        }
-    } else if (ctx->audio_event == AUDIO_PLAYER_CALLBACK_EVENT_PAUSE) {
-        if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-            s_paused = true;
-            sync_global_now_playing_locked();
-            xSemaphoreGive(s_mtx);
-        }
-    } else if (ctx->audio_event == AUDIO_PLAYER_CALLBACK_EVENT_IDLE) {
-        bool should_adv = false;
-        if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-            uint32_t elapsed = board_audio_get_played_ms();
-            if (elapsed >= 3000) {
-                s_fast_fail_streak = 0;
-            }
-            if (!s_suppress_auto_next.load(std::memory_order_acquire) && !s_voice_suspended_music && s_service_ready &&
-                (s_src_kind == SourceKind::LOCAL || s_src_kind == SourceKind::NET_STREAM_DL)) {
-                if (elapsed < 2000) {
-                    s_fast_fail_streak++;
-                    if (s_fast_fail_streak >= 2) {
-                        ESP_LOGW(TAG, "Fast-fail auto-next halted (streak=%d, elapsed=%lums)",
-                                 s_fast_fail_streak, (unsigned long)elapsed);
-                        push_toast_locked("本地曲目读取异常，已暂停自动切歌", false);
-                    } else {
-                        should_adv = true;
-                    }
-                } else {
-                    should_adv = true;
-                }
-            }
-            s_playing = false;
-            s_paused = false;
-            sync_global_now_playing_locked();
-            xSemaphoreGive(s_mtx);
-        }
-        if (should_adv && s_adv_sem) xSemaphoreGive(s_adv_sem);
-    } else if (ctx->audio_event == AUDIO_PLAYER_CALLBACK_EVENT_UNKNOWN_FILE_TYPE) {
-        ESP_LOGW(TAG, "audio_player reported UNKNOWN_FILE_TYPE");
-        if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-            if (!s_suppress_auto_next.load(std::memory_order_acquire)) {
-                s_playing = false;
-                s_paused = false;
-                sync_global_now_playing_locked();
-            }
-            xSemaphoreGive(s_mtx);
-        }
-    }
-}
 
 static void background_monitor_task(void *)
 {
@@ -2136,7 +1898,6 @@ static void download_and_stream_task(void *arg)
     ensure_wifi_fast();
 
     esp_http_client_handle_t cli = nullptr;
-    PsramDlStream *st = nullptr;
     FILE *part_fp = nullptr;
     uint8_t *part_vbuf = nullptr;
     std::string part_path, final_path;
