@@ -9,13 +9,10 @@
 
 | 用途 | IDF 路径 | 工具链 | 加载脚本 |
 | --- | --- | --- | --- |
-| Waveshare BSP、LVGL 工程 | `~/esp/esp-idf` (v5.5.5) | `~/.espressif` | `scripts/env.sh` |
-| 小智固件 | `~/esp/esp-idf61` (v6.1.0) | `~/.espressif61` | `scripts/env61.sh` |
+| Waveshare BSP、LVGL 工程 | `~/esp/esp-idf` (v5.5.6) | `~/.espressif` | `scripts/env.sh` |
+| 小智固件（历史验证线） | `~/esp/eim/v6.1.1/esp-idf` (v6.1.1，EIM 托管) | `~/.espressif/tools` | `scripts/env61.sh`（兼容入口） |
 
-**坑**：`env61.sh` 必须先 `export IDF_TOOLS_PATH=~/.espressif61` 再 source `export.sh`。
-只 source 不设变量时，export.sh 会去找 v5.5.5 的工具链并静默失败（`idf.py: 未找到命令`、`IDF_PATH` 为空）。
-
-安装脚本：`scripts/install-idf61.sh`（clone `release/v6.1` + submodule + `install.sh esp32p4`，约 2.5 分钟、3.5 GB）。
+**2026-12-04 并轨**：原独立安装的 `~/esp/esp-idf61`（release/v6.1 分支跟踪树）与独享工具链 `~/.espressif61` 已删除（回收约 4.9 GB）。`scripts/env61.sh` 保留为兼容入口，内部改为直接 `source ~/.espressif/tools/activate_idf_v6.1.1.sh`，复用现役 EIM 树。**重编小智固件前需先干净构建**（旧 `build/` 缓存硬绑已删除路径，已一并清理）。
 
 ## 2. 板型选择（关键，选错黑屏）
 
