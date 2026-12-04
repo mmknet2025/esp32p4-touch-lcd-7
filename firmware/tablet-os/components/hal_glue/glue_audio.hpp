@@ -206,4 +206,10 @@ public:
 // 链接锚点（main 调用，确保插件注册对象被链接）
 void anchor();
 
+// 显式 Stop 钩子（解耦：hal_glue 不反向依赖任何 App 组件，避免层级倒置与 CMake 循环依赖）。
+// 所有 Stop 都必经 Playback::stop()：function_stop()（含小智直接调 Service.AudioPlayback.Stop）
+// 与 submit_interrupt_playback_request() 的切歌 stop。自然播完不经此处。
+// 回调在同步调用链上触发，实现方必须无锁、不得回调进本层。
+void set_playback_stop_hook(void (*cb)(void));
+
 } // namespace glue

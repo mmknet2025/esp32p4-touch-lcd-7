@@ -238,7 +238,11 @@ extern "C" void app_main(void)
 
     // 7b. 本地 AudioPlayback 与 AgentManager 联动 + 语音 UI 快照更新（异步/无阻塞）
     static std::atomic<bool> g_local_playing{false};
-    static std::atomic<bool> g_paused_by_voice{false};
+    // 本轮对话门控：只有「小智先开口之后用户再说的话」才算有效输入。
+    // 唤醒词转写本身也会发 UserSpeakingTextGot（agent_xiaozhi.cpp:1016），且早于问候语，
+    // 故不能一见用户文本就放行 Sleep，否则问候语后的第一个 TTS 句间停顿就会掐断对话。
+    static std::atomic<bool> g_agent_spoke_this_turn{false};
+    static std::atomic<bool> g_user_spoke_after_agent{false};
     static service::EventSignalConnection playback_state_conn;
     static service::EventSignalConnection agent_general_conn;
     static service::EventSignalConnection agent_speaking_conn;
@@ -264,7 +268,6 @@ extern "C" void app_main(void)
                 ui_shell::set_now_playing(np_playing || (*state == "Playing"), np_title, np_artist);
                 if (*state == "Playing") {
                     g_local_playing.store(true);
-                    g_paused_by_voice.store(false);
                     ui_shell::set_voice_state(ui_shell::VoiceState::LocalPlaying);
                     if (!music_player_08::is_visible()) {
                         ui_shell::set_mini_music_visible(true);
@@ -274,35 +277,32 @@ extern "C" void app_main(void)
                     g_local_playing.store(false);
                 } else if (*state == "Idle") {
                     g_local_playing.store(false);
-                    g_paused_by_voice.store(false);
                     ui_shell::set_voice_state(ui_shell::VoiceState::Slept);
                 }
             });
     }
     agent_general_conn = mgr.subscribe_event(
         "GeneralEventHappened",
-        [playback_svc_ptr](const std::string &, const service::EventItemMap &items) {
+        [](const std::string &, const service::EventItemMap &items) {
             auto it = items.find("Event");
             if (it == items.end()) return;
             const auto *ev = std::get_if<std::string>(&it->second);
             if (!ev) return;
             if (*ev == "Awake") {
+                g_agent_spoke_this_turn.store(false);
+                g_user_spoke_after_agent.store(false);
                 ui_shell::set_voice_state(ui_shell::VoiceState::Listening);
+                /* Pause/Resume 统一收口到 music_backend（suspendForXiaozhi / onXiaozhiTurnFinished）：
+                   它查底层 audio_player_get_state() 真实状态，比 main 的瞬态 g_local_playing 准确。
+                   main 不再另发一套，消灭双头 Pause / 双头 Resume 与两套标志生命周期脱节。 */
                 music_player_08::on_agent_voice_state(true);
-                if (g_local_playing.load() && playback_svc_ptr) {
-                    g_paused_by_voice.store(true);
-                    playback_svc_ptr->call_function_async("Pause", boost::json::object{});
-                    ESP_LOGI(TAG, "Agent Awake: paused local AudioPlayback for voice turn");
-                }
             } else if (*ev == "Slept") {
+                /* Resume 的唯一控制点在 music_backend::onXiaozhiTurnFinished()，三重门控：
+                   无 pending 动作 && 本轮无播控动作 && 底层仍处 PAUSE。
+                   main 只负责通知会话结束与 UI 落态，不再另发 Resume（消灭双头与口径打架）。 */
                 music_player_08::on_agent_voice_state(false);
-                if (g_paused_by_voice.exchange(false) && playback_svc_ptr) {
-                    playback_svc_ptr->call_function_async("Resume", boost::json::object{});
-                    ui_shell::set_voice_state(ui_shell::VoiceState::LocalPlaying);
-                    ESP_LOGI(TAG, "Agent Slept: resumed local AudioPlayback");
-                } else if (!g_local_playing.load()) {
-                    ui_shell::set_voice_state(ui_shell::VoiceState::Slept);
-                }
+                ui_shell::set_voice_state(g_local_playing.load() ? ui_shell::VoiceState::LocalPlaying
+                                                                 : ui_shell::VoiceState::Slept);
             }
         });
     agent_speaking_conn = mgr.subscribe_event(
@@ -314,10 +314,16 @@ extern "C" void app_main(void)
             if (!is_speaking) return;
             g_agent_speaking.store(*is_speaking);
             if (*is_speaking) {
+                g_agent_spoke_this_turn.store(true);
                 ui_shell::set_voice_state(ui_shell::VoiceState::Speaking);
-            } else if (g_local_playing.load() || music_player_08::has_pending_voice_action()) {
+            } else if (music_player_08::has_music_action_this_turn()) {
+                /* 修正#2：只有本轮命中过「播控/点歌类」MCP 才主动 Sleep。
+                   不用瞬态 g_local_playing，也不用会在轮内清零的 has_pending_voice_action()。
+                   纯查询(list_local)/闲聊/多轮查歌不触发，交由后续指令或 AFE WakeEnd 收尾，
+                   避免「有哪些歌 → 要播哪一首」的多轮被掐断。 */
                 mgr.call_function_async("TriggerGeneralAction", boost::json::object{{"Action", "Sleep"}});
-                ESP_LOGI(TAG, "TTS finished with local playback/pending music action: returning agent to Slept");
+                ESP_LOGI(TAG, "TTS finished with music action this turn (local_playing=%d user_spoke_after_agent=%d): returning agent to Slept",
+                         (int)g_local_playing.load(), (int)g_user_spoke_after_agent.load());
             }
         });
     agent_listening_conn = mgr.subscribe_event(
@@ -337,6 +343,7 @@ extern "C" void app_main(void)
             auto it = items.find("Text");
             if (it == items.end()) return;
             if (const auto *t = std::get_if<std::string>(&it->second)) {
+                g_agent_spoke_this_turn.store(true);
                 ui_shell::set_caption("小智：", *t);
             }
         });
@@ -346,6 +353,10 @@ extern "C" void app_main(void)
             auto it = items.find("Text");
             if (it == items.end()) return;
             if (const auto *t = std::get_if<std::string>(&it->second)) {
+                // 唤醒词转写早于小智问候语，此时 g_agent_spoke_this_turn 仍为 false，不计入本轮有效输入。
+                if (g_agent_spoke_this_turn.load()) {
+                    g_user_spoke_after_agent.store(true);
+                }
                 ui_shell::set_caption("我：", *t);
             }
         });

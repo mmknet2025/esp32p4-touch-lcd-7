@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 幂等校验并应用 firmware/tablet-os (Brookesia 0.8 + IDF v6.1.1) 所需 3 处 managed_components 补丁
+# 幂等校验并应用 firmware/tablet-os (Brookesia 0.8 + IDF v6.1.1) 所需 4 处 managed_components 补丁
 # 注：IDF 6.1.1 ppa_srm.c 已原生合入 90°/270° DIG-734 修复，故不改 IDF 源码树。
 set -euo pipefail
 
@@ -60,4 +60,18 @@ if "reconfigure_decoder_rate" in base_hpp.read_text(encoding="utf-8"):
 else:
     subprocess.run(["patch", "-p1", "-i", str(patch_file)], cwd=str(app), check=True)
     print("PATCHED: agent_manager base.hpp [reconfigure_decoder_rate]")
+
+# 4. chmorgan__esp-audio-player/audio_player.cpp (STOP from PAUSE -> IDLE)
+#    真因：aplay() 的 clean_up: 只 return，不迁状态 ⇒ PAUSE 态收到 STOP 后永不发 IDLE
+#    ⇒ Brookesia AudioPlayback 的 pending_interrupt_request_ 永久挂起 ⇒ 第二轮点歌无声。
+#    落点在 audio_task 外层循环（资源已 fclose/io_close 之后），不在 aplay() 内，防回调重入。
+ap_cpp = mc / "chmorgan__esp-audio-player/audio_player.cpp"
+patch4_file = app / "patches/0004-esp-audio-player-stop-from-pause-idle.patch"
+if not ap_cpp.exists():
+    sys.exit(f"FATAL: missing {ap_cpp}")
+if "LOCAL PATCH 0004" in ap_cpp.read_text(encoding="utf-8"):
+    print("OK (already patched): esp-audio-player audio_player.cpp [stop-from-pause-idle]")
+else:
+    subprocess.run(["patch", "-p1", "-i", str(patch4_file)], cwd=str(app), check=True)
+    print("PATCHED: esp-audio-player audio_player.cpp [stop-from-pause-idle]")
 PY

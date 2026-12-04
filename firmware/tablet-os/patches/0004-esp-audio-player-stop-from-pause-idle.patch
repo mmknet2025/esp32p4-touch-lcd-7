@@ -1,0 +1,22 @@
+--- a/managed_components/chmorgan__esp-audio-player/audio_player.cpp
++++ b/managed_components/chmorgan__esp-audio-player/audio_player.cpp
+@@ -426,6 +426,19 @@
+                     // should never return
+                     vTaskDelete(NULL);
+                     break;
++                } else if (AUDIO_PLAYER_REQUEST_STOP == audio_event.type) {
++                    /* LOCAL PATCH 0004: STOP arrived while PAUSED. aplay() left via
++                     * clean_up which only does "return ret;" - no state transition and
++                     * no callback - so the instance would stay PAUSE forever and never
++                     * emit IDLE. Brookesia AudioPlayback's submit_interrupt_playback_request()
++                     * waits for that IDLE to start its pending_interrupt_request_, so a new
++                     * track never plays (second-round song request silently stuck).
++                     * Safe here: audio_task already ran mute_fn/fclose/io_close before
++                     * re-entering this loop, and the service posts its state task via
++                     * task_scheduler->post(), so there is no re-entrancy into aplay(). */
++                    if (i->state == AUDIO_PLAYER_STATE_PAUSE) {
++                        set_state(i, AUDIO_PLAYER_STATE_IDLE);
++                    }
+                 } else {
+                     // ignore other events when not playing
+                 }

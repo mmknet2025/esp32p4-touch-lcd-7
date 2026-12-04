@@ -3,6 +3,7 @@
 #include "brookesia/service_helper/media/audio.hpp"
 #include "brookesia/agent_xiaozhi.hpp"
 #include "brookesia/mcp_utils/mcp_utils.hpp"
+#include "glue_audio.hpp"   /* glue::set_playback_stop_hook —— 显式 Stop 钩子（单向依赖，无循环） */
 
 #include <algorithm>
 #include <atomic>
@@ -601,7 +602,8 @@ static SourceKind s_src_kind = SourceKind::NONE;
 static PlayMode s_play_mode = PlayMode::SEQ;
 static bool s_playing = false;
 static bool s_paused = false;
-static bool s_suppress_auto_next = false;
+/* 原子标志：hal_glue 的 Playback::stop() 钩子在同步调用链上无锁置位，严禁拿 s_mtx */
+static std::atomic<bool> s_suppress_auto_next{false};
 static int s_fast_fail_streak = 0;
 static bool s_voice_suspended_music = false;
 static bool s_was_playing_before_voice = false;
@@ -630,6 +632,12 @@ static size_t s_dl_total = 0;
 static int64_t s_dl_done_us = 0;
 static std::string s_dl_error;
 static bool s_xz_triggered_dl = false;
+/* 回合级锁存：本轮 Awake 会话内是否命中过「播控/点歌类」MCP。
+   只由 mcp_search_and_download / mcp_play_local / mcp_play_radio / mcp_control 置位；
+   list_local 等纯查询不置位（否则「有哪些歌→要播哪一首」的多轮会被 Sleep 掐断）。
+   只在 onXiaozhiTurnFinished()（Slept）清零，禁止轮内/捷径提前清零。 */
+/* 原子：hal_glue 的 Stop 钩子在服务同步调用链上无锁置位，严禁拿 s_mtx */
+static std::atomic<bool> s_music_action_this_turn{false};
 
 enum class PendingXzAction {
     NONE = 0,
@@ -803,7 +811,7 @@ static void on_audio_player_cb(audio_player_cb_ctx_t *ctx)
             if (elapsed >= 3000) {
                 s_fast_fail_streak = 0;
             }
-            if (!s_suppress_auto_next && !s_voice_suspended_music && s_service_ready &&
+            if (!s_suppress_auto_next.load(std::memory_order_acquire) && !s_voice_suspended_music && s_service_ready &&
                 (s_src_kind == SourceKind::LOCAL || s_src_kind == SourceKind::NET_STREAM_DL)) {
                 if (elapsed < 2000) {
                     s_fast_fail_streak++;
@@ -827,7 +835,7 @@ static void on_audio_player_cb(audio_player_cb_ctx_t *ctx)
     } else if (ctx->audio_event == AUDIO_PLAYER_CALLBACK_EVENT_UNKNOWN_FILE_TYPE) {
         ESP_LOGW(TAG, "audio_player reported UNKNOWN_FILE_TYPE");
         if (s_mtx && xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
-            if (!s_suppress_auto_next) {
+            if (!s_suppress_auto_next.load(std::memory_order_acquire)) {
                 s_playing = false;
                 s_paused = false;
                 sync_global_now_playing_locked();
@@ -880,7 +888,7 @@ static void background_monitor_task(void *)
         if (s_sleep_end_us > 0 && esp_timer_get_time() >= s_sleep_end_us) {
             s_sleep_end_us = 0;
             s_sleep_total_min = 0;
-            s_suppress_auto_next = true;
+            s_suppress_auto_next.store(true, std::memory_order_release);
             s_playing = false;
             s_paused = false;
             abort_active_streams_locked();
@@ -894,9 +902,7 @@ static void background_monitor_task(void *)
             vTaskDelay(pdMS_TO_TICKS(80));
             if (!board_audio_is_duplex_48k_mode()) {
                         }
-            xSemaphoreTake(s_mtx, portMAX_DELAY);
-            s_suppress_auto_next = false;
-            xSemaphoreGive(s_mtx);
+            /* 不在此清零：睡眠停止后不应自动播下一首，抑制保持到下次真正起播（Playing） */
             continue;
         }
 
@@ -908,7 +914,7 @@ static void background_monitor_task(void *)
             PlayMode mode = PlayMode::SEQ;
             int local_idx = -1, local_cnt = 0;
             xSemaphoreTake(s_mtx, portMAX_DELAY);
-            if (s_playing || s_voice_suspended_music || s_suppress_auto_next) {
+            if (s_playing || s_voice_suspended_music || s_suppress_auto_next.load(std::memory_order_acquire)) {
                 xSemaphoreGive(s_mtx);
                 continue;
             }
@@ -1569,7 +1575,7 @@ bool deleteLocalTrack(int idx)
     }
     was_playing_target = (s_src_kind == SourceKind::LOCAL && s_active_local_idx == idx);
     if (was_playing_target) {
-        s_suppress_auto_next = true;
+        s_suppress_auto_next.store(true, std::memory_order_release);
         s_playing = false;
         s_paused = false;
         s_active_local_idx = -1;
@@ -1583,10 +1589,8 @@ bool deleteLocalTrack(int idx)
 
     if (was_playing_target) {
         svc_simple_ctrl("Stop");
-        vTaskDelay(pdMS_TO_TICKS(100));
-        xSemaphoreTake(s_mtx, portMAX_DELAY);
-        s_suppress_auto_next = false;
-        xSemaphoreGive(s_mtx);
+        vTaskDelay(pdMS_TO_TICKS(100));  /* 等 Stop 生效再 unlink，保留 */
+        /* 不在此清零：删除后 s_src_kind=NONE 本就不在 auto-next 判据内，抑制保持到下次起播 */
     }
     if (unlink(target.path.c_str()) != 0) {
         xSemaphoreTake(s_mtx, portMAX_DELAY);
@@ -1658,11 +1662,28 @@ void loadRadios()
 /* -------------------------------------------------------------------------- */
 static const board_music_mcp_ops_t &get_music_mcp_ops();
 
+/* hal_glue 的 Playback::stop() 钩子实现：无锁、不拿 s_mtx、不回调进 HAL。
+   覆盖「小智直接调 Service.AudioPlayback.Stop」这条绕过 mcp_control 的外部路径。
+   解除点唯一：onPlaybackStateChanged("Playing")。 */
+static void on_explicit_playback_stop()
+{
+    /* 显式 Stop 既是「抑制 auto-next」也是「本轮播控动作」——后者保证走
+       Service.AudioPlayback.Stop（绕过 mcp_control）时 TTS 说完仍能立即 Sleep，
+       不必干等 34~38 秒的 AFE WakeEnd。两个标志均为原子，全程无锁。 */
+    s_suppress_auto_next.store(true, std::memory_order_release);
+    s_music_action_this_turn.store(true, std::memory_order_release);
+}
+
+void noteExplicitStop() { on_explicit_playback_stop(); }
+
 bool init()
 {
     if (!s_mtx) s_mtx = xSemaphoreCreateMutex();
     if (!s_adv_sem) s_adv_sem = xSemaphoreCreateBinary();
     if (!s_cover_sem) s_cover_sem = xSemaphoreCreateBinary();
+
+    /* 注册显式 Stop 钩子（幂等：函数指针重复赋值无副作用） */
+    glue::set_playback_stop_hook(&on_explicit_playback_stop);
 
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     if (s_service_ready) { xSemaphoreGive(s_mtx); return true; }
@@ -1699,7 +1720,7 @@ void shutdown()
     s_service_ready = false;
     s_adv_exit = true;
     s_cover_exit = true;
-    s_suppress_auto_next = true;
+    s_suppress_auto_next.store(true, std::memory_order_release);
     s_voice_stop_req = true;
     s_sleep_end_us = 0;
     s_sleep_total_min = 0;
@@ -1762,7 +1783,7 @@ static bool play_local_internal(int idx, const std::string &album_mid_hint, bool
     }
     if (reset_streak) s_fast_fail_streak = 0;
     t = s_local[idx];
-    s_suppress_auto_next = true;
+    s_suppress_auto_next.store(true, std::memory_order_release);
     abort_active_streams_locked();
     s_src_kind = SourceKind::LOCAL;
     s_active_local_idx = idx;
@@ -1781,8 +1802,10 @@ static bool play_local_internal(int idx, const std::string &album_mid_hint, bool
     prepare_codec_for_music();
     esp_err_t ret = svc_play_url(std::string("file://") + t.path) ? ESP_OK : ESP_FAIL;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    s_suppress_auto_next = false;
     if (ret != ESP_OK) {
+        /* 失败才解除抑制，保住「解码失败连跳下一首」机制；成功路径统一由 Playing 事件解除，
+           避免 interrupt 产生的 Idle 晚于此处清零而误触发 auto-next。 */
+        s_suppress_auto_next.store(false, std::memory_order_release);
         s_playing = false;
         push_toast_locked("播放失败：" + t.title, false);
         sync_global_now_playing_locked();
@@ -2272,7 +2295,7 @@ static void download_and_stream_task(void *arg)
             s_now_badge = "已存 TF 卡 · 本地播放";
             push_toast_locked("下载完成", true);
             s_net_rev++;
-            s_suppress_auto_next = false;
+            /* 不在此清零：随后起播的 Playing 事件统一解除，避免 interrupt 的 Idle 晚到误触发 */
             s_xz_triggered_dl = false;
             bool voice_hold = (s_xz_paused_music || s_voice_suspended_music);
             if (voice_hold) {
@@ -2300,7 +2323,7 @@ static void download_and_stream_task(void *arg)
     } else {
         xSemaphoreTake(s_mtx, portMAX_DELAY);
         if (job->gen == s_stream_gen) {
-            s_suppress_auto_next = false;
+            s_suppress_auto_next.store(false, std::memory_order_release);
             s_xz_triggered_dl = false;
             if (!playback_started) {
                 s_playing = false;
@@ -2336,6 +2359,7 @@ void startDownloadAndPlayNetTrack(int net_idx)
 
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     if (!s_service_ready || net_idx < 0 || net_idx >= (int)s_net.size()) {
+        s_xz_triggered_dl = false;  /* 早退不建下载任务，必须复位门控标志 */
         xSemaphoreGive(s_mtx);
         return;
     }
@@ -2350,13 +2374,22 @@ void startDownloadAndPlayNetTrack(int net_idx)
         s_active_net_idx = net_idx;
         push_toast_locked("已在 TF 卡中，直接播放", true);
         s_net_rev++;
+        /* 修正#1a：与 mcp_play_local 同构——处于小智 Awake 会话中一律挂起到 Slept，
+           绝不在轮内（TTS 期间）抢播。s_xz_paused_music 由 suspendForXiaozhi() 无条件置位
+           （与 was_playing 无关），语义即「会话中」，第一轮也为 true。
+           s_xz_triggered_dl 不在此清零，改由 onXiaozhiTurnFinished()（Slept）统一清。 */
+        bool in_xz_session = s_xz_paused_music;
+        if (in_xz_session) {
+            s_xz_pending = PendingXzAction::PLAY_LOCAL;
+            s_xz_pending_idx = local_match_idx;
+        }
         xSemaphoreGive(s_mtx);
-        play_local_internal(local_match_idx, t.album_mid, true);
+        if (!in_xz_session) play_local_internal(local_match_idx, t.album_mid, true);
         return;
     }
 
     s_fast_fail_streak = 0;
-    s_suppress_auto_next = true;
+    s_suppress_auto_next.store(true, std::memory_order_release);
     abort_active_streams_locked();
     gen = s_stream_gen;
     s_src_kind = SourceKind::NET_STREAM_DL;
@@ -2402,9 +2435,10 @@ void startDownloadAndPlayNetTrack(int net_idx)
         xSemaphoreGive(s_mtx);
     } else {
         if (job->gen == s_stream_gen) {
-            s_suppress_auto_next = false;
+            s_suppress_auto_next.store(false, std::memory_order_release);
             s_playing = false;
             s_dl_state = DlState::ERROR;
+            s_xz_triggered_dl = false;  /* 任务没建起来，同样不会有下载任务来复位 */
             push_toast_locked("下载任务创建失败", false);
             sync_global_now_playing_locked();
         }
@@ -2619,11 +2653,11 @@ static void radio_stream_task(void *arg)
                 FILE *vfp = funopen(rs, radio_readfn, nullptr, radio_seekfn, radio_closefn);
                 if (vfp) {
                     xSemaphoreTake(s_mtx, portMAX_DELAY);
-                    s_suppress_auto_next = true;
+                    s_suppress_auto_next.store(true, std::memory_order_release);
                     xSemaphoreGive(s_mtx);
                     esp_err_t pr = svc_play_url(job->st.url) ? ESP_OK : ESP_FAIL; fclose(vfp);
                     xSemaphoreTake(s_mtx, portMAX_DELAY);
-                    s_suppress_auto_next = false;
+                    s_suppress_auto_next.store(false, std::memory_order_release);
                     xSemaphoreGive(s_mtx);
                     ESP_LOGI(TAG, "Direct FM playback started: %s (pr=%d, buffered=%u)",
                              job->st.name.c_str(), (int)pr, (unsigned)total_rx);
@@ -2660,7 +2694,7 @@ static void radio_stream_task(void *arg)
     }
     bool active_gen = (job->gen == s_stream_gen);
     if (!started && active_gen) {
-        s_suppress_auto_next = false;
+        s_suppress_auto_next.store(false, std::memory_order_release);
         s_playing = false;
         if (!err_msg.empty()) push_toast_locked(err_msg, false);
         sync_global_now_playing_locked();
@@ -2696,7 +2730,7 @@ void playRadioById(const std::string &station_id)
         return;
     }
     s_fast_fail_streak = 0;
-    s_suppress_auto_next = true;
+    s_suppress_auto_next.store(true, std::memory_order_release);
     abort_active_streams_locked();
     gen = s_stream_gen;
     s_src_kind = SourceKind::RADIO;
@@ -2737,7 +2771,7 @@ void playRadioById(const std::string &station_id)
         xSemaphoreGive(s_mtx);
     } else {
         if (job->gen == s_stream_gen) {
-            s_suppress_auto_next = false;
+            s_suppress_auto_next.store(false, std::memory_order_release);
             s_playing = false;
             push_toast_locked("电台启动失败", false);
             sync_global_now_playing_locked();
@@ -2754,6 +2788,9 @@ void playRadioById(const std::string &station_id)
 
 void suspendForXiaozhi()
 {
+    /* 轮次起点无条件清零（必须在任何 early-return 之前）：Stop 钩子也会在 Slept
+       处理期间的切歌 interrupt 触发，若不清会把锁存残留到下一轮，误 Sleep 纯闲聊。 */
+    s_music_action_this_turn.store(false, std::memory_order_release);
     if (!s_mtx) return;
     bool was_playing = false;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
@@ -2788,6 +2825,15 @@ bool hasPendingXzAction()
     return has;
 }
 
+bool hasMusicActionThisTurn()
+{
+    if (!s_mtx) return false;
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    bool has = s_music_action_this_turn.load(std::memory_order_acquire);
+    xSemaphoreGive(s_mtx);
+    return has;
+}
+
 void onXiaozhiTurnFinished()
 {
     if (!s_mtx) return;
@@ -2803,6 +2849,8 @@ void onXiaozhiTurnFinished()
         s_xz_pending = PendingXzAction::NONE;
         s_xz_pending_idx = -1;
         s_xz_pending_str.clear();
+        s_music_action_this_turn.store(false, std::memory_order_release);  /* 回合级锁存只在 Slept 清（含早退分支） */
+        s_xz_triggered_dl = false;
         xSemaphoreGive(s_mtx);
         return;
     }
@@ -2812,9 +2860,17 @@ void onXiaozhiTurnFinished()
     s_xz_pending = PendingXzAction::NONE;
     s_xz_pending_idx = -1;
     s_xz_pending_str.clear();
-    resume_prev = s_xz_paused_music && s_was_playing_before_xz && (act == PendingXzAction::NONE);
+    /* Resume 的唯一控制点（main.cpp 的 Slept 分支不再另发一套，消灭双头 Resume）。
+       门控：① 本轮无播控动作（停止/暂停/切歌都不该恢复旧歌）
+             ② 底层确实仍处于 PAUSE —— 消灭「过时 Resume」：显式 Stop 后底层已 IDLE、
+                或新歌已起播底层已 PLAYING 时都不再发（实测 289551 / 186486 脱节根因）。 */
+    resume_prev = s_xz_paused_music && s_was_playing_before_xz &&
+                  (act == PendingXzAction::NONE) && !s_music_action_this_turn.load(std::memory_order_acquire) &&
+                  (audio_player_get_state() == AUDIO_PLAYER_STATE_PAUSE);
     s_xz_paused_music = false;
     s_was_playing_before_xz = false;
+    s_music_action_this_turn.store(false, std::memory_order_release);  /* 回合级锁存只在 Slept 清零 */
+    s_xz_triggered_dl = false;         /* 捷径挂起后不再由下载任务复位，统一在此清 */
     xSemaphoreGive(s_mtx);
 
     switch (act) {
@@ -2837,6 +2893,11 @@ void onXiaozhiTurnFinished()
         svc_simple_ctrl("Pause");
         break;
     case PendingXzAction::CTRL_STOP:
+        /* 抑制 auto-next 必须在异步 Stop 之前置位，且**不在此清零** ——
+           Idle 回调晚到（实测 +8ms），统一由 onPlaybackStateChanged("Playing") 解除。 */
+        xSemaphoreTake(s_mtx, portMAX_DELAY);
+        s_suppress_auto_next.store(true, std::memory_order_release);
+        xSemaphoreGive(s_mtx);
         svc_simple_ctrl("Stop");
         xSemaphoreTake(s_mtx, portMAX_DELAY);
         abort_active_streams_locked();
@@ -2893,6 +2954,7 @@ static bool mcp_search_and_download(const char *query, char *reply_buf, size_t r
     s_dl_state = DlState::IDLE;
     s_net_rev++;
     s_xz_triggered_dl = true;
+    s_music_action_this_turn.store(true, std::memory_order_release);  /* 点歌类 MCP：回合级锁存，仅 Slept 清 */
     xSemaphoreGive(s_mtx);
 
     /* 立刻开始后台下载到 TF 卡；播报期间若下完则挂起等小智 Slept 后立刻起播 */
@@ -2939,6 +3001,7 @@ static bool mcp_play_radio(const char *station, char *reply_buf, size_t reply_ca
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     s_req_switch_tab = 2;
     in_xz_turn = s_xz_paused_music;
+    s_music_action_this_turn.store(true, std::memory_order_release);  /* 播控类 MCP：回合级锁存，仅 Slept 清 */
     if (in_xz_turn) {
         s_xz_pending = PendingXzAction::PLAY_RADIO;
         s_xz_pending_str = sid;
@@ -2983,6 +3046,7 @@ static bool mcp_play_local(const char *query, char *reply_buf, size_t reply_cap)
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     s_req_switch_tab = 0;
     in_xz_turn = s_xz_paused_music;
+    s_music_action_this_turn.store(true, std::memory_order_release);  /* 点歌类 MCP：回合级锁存，仅 Slept 清 */
     if (in_xz_turn) {
         s_xz_pending = PendingXzAction::PLAY_LOCAL;
         s_xz_pending_idx = match;
@@ -3010,6 +3074,7 @@ static bool mcp_control(const char *action, char *reply_buf, size_t reply_cap)
     bool in_xz_turn = false;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     in_xz_turn = s_xz_paused_music;
+    s_music_action_this_turn.store(true, std::memory_order_release);  /* 播控类 MCP（next/prev/pause/stop/resume）：仅 Slept 清 */
     if (in_xz_turn) s_xz_pending = act;
     xSemaphoreGive(s_mtx);
 
@@ -3020,16 +3085,14 @@ static bool mcp_control(const char *action, char *reply_buf, size_t reply_cap)
             svc_simple_ctrl("Pause");
         } else if (act == PendingXzAction::CTRL_STOP) {
             xSemaphoreTake(s_mtx, portMAX_DELAY);
-            s_suppress_auto_next = true;
+            s_suppress_auto_next.store(true, std::memory_order_release);
             abort_active_streams_locked();
             s_playing = false;
             s_paused = false;
             sync_global_now_playing_locked();
             xSemaphoreGive(s_mtx);
             svc_simple_ctrl("Stop");
-            xSemaphoreTake(s_mtx, portMAX_DELAY);
-            s_suppress_auto_next = false;
-            xSemaphoreGive(s_mtx);
+            /* 不在此清零：异步 Stop 的 Idle 回调晚到，统一由 Playing 解除（同 CTRL_STOP pending 分支） */
         } else if (act == PendingXzAction::CTRL_RESUME) {
             togglePlayPause();
         }
@@ -3066,6 +3129,10 @@ void onPlaybackStateChanged(const std::string &state)
         if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
             s_playing = true;
             s_paused = false;
+            /* 统一的 auto-next 抑制解除点：只有真正起播进入 Playing 才解除。
+               异步 svc Stop 的 Idle 回调可能晚 8ms 甚至更久才到，任何「Stop 后立刻/延时清零」
+               都存在必现竞态（实测 260686 Stop → 260694 Idle → 误播下一首）。 */
+            s_suppress_auto_next.store(false, std::memory_order_release);
             sync_global_now_playing_locked();
             xSemaphoreGive(s_mtx);
         }
@@ -3081,7 +3148,7 @@ void onPlaybackStateChanged(const std::string &state)
         if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
             uint32_t elapsed = board_audio_get_played_ms();
             if (elapsed >= 3000) s_fast_fail_streak = 0;
-            if (!s_suppress_auto_next && !s_voice_suspended_music && s_service_ready &&
+            if (!s_suppress_auto_next.load(std::memory_order_acquire) && !s_voice_suspended_music && s_service_ready &&
                 (s_src_kind == SourceKind::LOCAL || s_src_kind == SourceKind::NET_STREAM_DL)) {
                 if (elapsed < 2000) {
                     s_fast_fail_streak++;

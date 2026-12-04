@@ -10,6 +10,7 @@ bool register_mcp_tools();
 void on_audio_playback_state_changed(const std::string &state);
 void on_agent_voice_state(bool voice_active);
 bool has_pending_voice_action();
+bool has_music_action_this_turn();
 
 // 以下在 LVGL 锁/线程内调用（懒创建 + show/hide 不销毁）
 void set_callbacks(std::function<void()> on_to_mini,

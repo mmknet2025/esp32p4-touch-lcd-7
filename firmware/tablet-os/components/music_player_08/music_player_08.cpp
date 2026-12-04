@@ -1722,6 +1722,7 @@ bool register_mcp_tools() { return music_svc::registerMcpTools(); }
 void on_audio_playback_state_changed(const std::string &state) { music_svc::onPlaybackStateChanged(state); }
 void on_agent_voice_state(bool voice_active) { music_svc::onAgentVoiceState(voice_active); }
 bool has_pending_voice_action() { return music_svc::hasPendingXzAction(); }
+bool has_music_action_this_turn() { return music_svc::hasMusicActionThisTurn(); }
 
 void set_callbacks(std::function<void()> on_to_mini,
                    std::function<void()> on_minimize,

@@ -262,7 +262,21 @@ bool Playback::play(const std::string &url)
 
 bool Playback::pause()  { return audio_player_pause() == ESP_OK; }
 bool Playback::resume() { return audio_player_resume() == ESP_OK; }
-bool Playback::stop()   { return audio_player_stop() == ESP_OK; }
+
+namespace {
+void (*s_playback_stop_hook)(void) = nullptr;
+} // namespace
+
+void set_playback_stop_hook(void (*cb)(void)) { s_playback_stop_hook = cb; }
+
+bool Playback::stop()
+{
+    /* 显式 Stop 的唯一必经点（function_stop / 切歌 interrupt），自然播完不经此处。
+       先通知上层抑制 auto-next 再停底层；钩子实现必须无锁——此处处于服务同步调用链，
+       回调里拿 App 侧 mutex 会重入死锁。 */
+    if (s_playback_stop_hook) s_playback_stop_hook();
+    return audio_player_stop() == ESP_OK;
+}
 
 // ===========================================================================
 // Encoder

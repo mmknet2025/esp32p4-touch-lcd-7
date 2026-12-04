@@ -110,6 +110,8 @@ bool registerMcpTools();
 void onPlaybackStateChanged(const std::string &state);
 void onAgentVoiceState(bool voice_active);
 bool hasPendingXzAction();
+bool hasMusicActionThisTurn();
+void noteExplicitStop();
 
 /* 状态快照与一次性 UI 事件消费 */
 UiSnapshot getSnapshot();
