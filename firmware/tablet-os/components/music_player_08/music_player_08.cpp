@@ -305,6 +305,13 @@ bool MusicPlayer::show(void)
     if (!root_) return run();
     lv_obj_remove_flag(root_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(root_);
+    /* hide(true) 会走 music_svc::shutdown()（s_service_ready=false），而 root_ 仍保留，
+       因此再次 show() 只会走 resume()（仅恢复定时器）。必须重新拉起后端，
+       否则所有播控在 !s_service_ready 处直接 return，表现为「关闭音乐再进永久失效」。 */
+    if (!music_svc::isRunning() && !music_svc::init()) {
+        ESP_LOGE(TAG, "MusicPlayer::show: backend re-init failed");
+        return false;
+    }
     return resume();
 }
 

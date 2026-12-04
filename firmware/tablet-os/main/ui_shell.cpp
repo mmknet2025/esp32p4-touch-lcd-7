@@ -1122,6 +1122,9 @@ bool init(lv_display_t *disp, const lv_font_t *zh_font, Actions actions)
                 if (g_ui.sleep_curtain) {
                     lv_obj_clear_flag(g_ui.sleep_curtain, LV_OBJ_FLAG_HIDDEN);
                     lv_obj_move_foreground(g_ui.sleep_curtain);
+                    /* 真正进入睡眠：只拉黑幕布而不通知 agent，会导致屏幕黑了麦克风仍在收。
+                       on_sleep 内部是 call_function_async，不阻塞 LVGL。 */
+                    if (g_ui.actions.on_sleep) g_ui.actions.on_sleep();
                 }
             } else if (idx == 4) {
                 if (g_ui.dock_timeout_sec == 5) g_ui.dock_timeout_sec = 8;
@@ -1412,6 +1415,8 @@ bool init(lv_display_t *disp, const lv_font_t *zh_font, Actions actions)
     lv_obj_set_style_text_opa(slp_lbl, 150, 0);
     lv_obj_add_event_cb(g_ui.sleep_curtain, [](lv_event_t *) {
         lv_obj_add_flag(g_ui.sleep_curtain, LV_OBJ_FLAG_HIDDEN);
+        /* 触屏唤醒必须同步拉起语音：否则幕布消失但 agent 仍停在 Sleep，用户对屏说话无响应 */
+        if (g_ui.actions.on_wake_or_interrupt) g_ui.actions.on_wake_or_interrupt();
     }, LV_EVENT_CLICKED, nullptr);
 
     g_ui.refresh_timer = lv_timer_create(refresh_timer_cb, 100, nullptr);

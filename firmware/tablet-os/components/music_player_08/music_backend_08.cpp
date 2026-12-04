@@ -671,6 +671,9 @@ static bool s_req_open_search = false;
 static PsramDlStream *s_cur_dl_stream = nullptr;
 static PsramRadioStream *s_cur_radio_stream = nullptr;
 static uint32_t s_stream_gen = 0;
+/* 最近一次「真正进入 Playing」时的代际号。Idle 回调靠它判断本条 Idle 属于哪一代，
+   防止切歌/停止后旧曲 Idle 延迟到达、误驱动新曲再 auto-next（多播一首）。 */
+static uint32_t s_play_gen = 0;
 static TaskHandle_t s_dl_task_handle = nullptr;
 static TaskHandle_t s_radio_task_handle = nullptr;
 static std::atomic<uint32_t> s_ui_ticks{0};
@@ -2655,14 +2658,17 @@ static void radio_stream_task(void *arg)
                     xSemaphoreTake(s_mtx, portMAX_DELAY);
                     s_suppress_auto_next.store(true, std::memory_order_release);
                     xSemaphoreGive(s_mtx);
-                    esp_err_t pr = svc_play_url(job->st.url) ? ESP_OK : ESP_FAIL; fclose(vfp);
+                    esp_err_t pr = svc_play_url(job->st.url) ? ESP_OK : ESP_FAIL;
+                    /* 单点关闭：radio_closefn 内部已经 abort + release（引用计数 −1，可能立即 free）。
+                       错误分支不得再次 fclose，否则对已释放的 stream 二次释放（UAF / 堆破坏）。 */
+                    fclose(vfp);
+                    vfp = nullptr;
                     xSemaphoreTake(s_mtx, portMAX_DELAY);
                     s_suppress_auto_next.store(false, std::memory_order_release);
                     xSemaphoreGive(s_mtx);
                     ESP_LOGI(TAG, "Direct FM playback started: %s (pr=%d, buffered=%u)",
                              job->st.name.c_str(), (int)pr, (unsigned)total_rx);
                     if (pr != ESP_OK) {
-                        fclose(vfp);
                         err_msg = "电台解码启动失败";
                         started = false;
                         break;
@@ -3126,13 +3132,13 @@ void onPlaybackStateChanged(const std::string &state)
 {
     if (!s_mtx) return;
     if (state == "Playing") {
+        /* 抑制解除必须放在取锁之前：本行是唯一「真起播」解除点，若留在 50ms 超时锁内，
+           一旦取锁失败就被静默丢弃 → suppress 永久为真、自动切歌彻底失效。 */
+        s_suppress_auto_next.store(false, std::memory_order_release);
         if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
             s_playing = true;
             s_paused = false;
-            /* 统一的 auto-next 抑制解除点：只有真正起播进入 Playing 才解除。
-               异步 svc Stop 的 Idle 回调可能晚 8ms 甚至更久才到，任何「Stop 后立刻/延时清零」
-               都存在必现竞态（实测 260686 Stop → 260694 Idle → 误播下一首）。 */
-            s_suppress_auto_next.store(false, std::memory_order_release);
+            s_play_gen = s_stream_gen;   /* 记录本条 Playing 属于哪一代，供 Idle 归属校验 */
             sync_global_now_playing_locked();
             xSemaphoreGive(s_mtx);
         }
@@ -3147,8 +3153,11 @@ void onPlaybackStateChanged(const std::string &state)
         bool should_adv = false;
         if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
             uint32_t elapsed = board_audio_get_played_ms();
+            /* 代际校验：切歌/停止都会 abort_active_streams_locked() 把 s_stream_gen++，
+               所以旧曲延迟到达的 Idle 在此必然不匹配，不得驱动新曲 auto-next。 */
+            bool gen_match = (s_play_gen == s_stream_gen);
             if (elapsed >= 3000) s_fast_fail_streak = 0;
-            if (!s_suppress_auto_next.load(std::memory_order_acquire) && !s_voice_suspended_music && s_service_ready &&
+            if (gen_match && !s_suppress_auto_next.load(std::memory_order_acquire) && !s_voice_suspended_music && s_service_ready &&
                 (s_src_kind == SourceKind::LOCAL || s_src_kind == SourceKind::NET_STREAM_DL)) {
                 if (elapsed < 2000) {
                     s_fast_fail_streak++;

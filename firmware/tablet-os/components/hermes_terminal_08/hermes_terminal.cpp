@@ -788,8 +788,17 @@ static bool hermes_chat_stream(const char *prompt, char *out, size_t out_len)
         if (out[0]) return true;
         return hermes_fetch_latest_assistant(out, out_len);
     }
-    /* 流中断且无输出：尝试从主机最新会话消息兜底拉回结果 */
-    if (hermes_fetch_latest_assistant(out, out_len)) return true;
+    /* 流中断：兜底拉到的最新 assistant 消息只能当参考，绝不伪造「流式完成」。
+       拉到的可能是上一轮回复，因此明确标注来源、并返回 false 让上层走中断态。 */
+    if (hermes_fetch_latest_assistant(out, out_len)) {
+        static const char kMark[] = "【流中断 · 以下为最新上下文，非本轮流式结果】\n";
+        size_t l = strlen(out), ml = sizeof(kMark) - 1;
+        if (l + ml + 1 < out_len) {
+            memmove(out + ml, out, l + 1);
+            memcpy(out, kMark, ml);
+        }
+        return false;
+    }
     if (cur_stream_len > 0) {
         snprintf(out, out_len, "[流中断] 以上为断流前已收内容，可点刷新同步");
     } else {
@@ -825,7 +834,11 @@ static void http_chat_task(void *arg)
         ok = hermes_chat_stream(prompt, buf, sizeof(s_result));
         ht_lock();
         utf8_copy_safe(s_result, sizeof(s_result), buf);
-        snprintf(s_status_note, sizeof(s_status_note), "%s", ok ? "已完成 · 3/3" : "执行异常/中断");
+        snprintf(s_status_note, sizeof(s_status_note), "%s",
+                 ok ? "已完成 · 3/3"
+                    : (strncmp(buf, "【流中断", strlen("【流中断")) == 0
+                           ? "流中断 · 已拉取最新上下文"
+                           : "执行异常/中断"));
         ht_unlock();
         heap_caps_free(buf);
     } else {
