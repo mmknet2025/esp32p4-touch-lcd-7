@@ -7,7 +7,7 @@ build-*/
 sdkconfig
 sdkconfig.old
 managed_components/
-dependencies.lock
+# dependencies.lock 必须入库：patch-deps.sh 按具体版本打补丁，不锁版本会在别的机器静默失配
 
 # 本地工具/日志
 *.log

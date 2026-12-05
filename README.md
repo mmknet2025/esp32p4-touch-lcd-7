@@ -27,6 +27,7 @@
 | `scripts/` | 构建、烧录、补丁、无复位串口监控、截屏、资产生成与 NAS 备份脚本 |
 | `docs/` | `architecture.md`、`visionos-glass-current.html` 及硬件/调试参考文档 |
 | `upstream/board-repo/` | 只读上游镜像（git 忽略，保留出厂及 0.6 基线参照） |
+| `upstream-pin.txt` | 上游树的仓库地址与 commit pin（clone 指引，供 0.6 对照线复现） |
 
 ---
 

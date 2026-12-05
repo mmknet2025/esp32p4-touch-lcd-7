@@ -4,7 +4,8 @@
 
 ## 0. 前置
 
-- [ ] ESP-IDF 已装（`~/esp/esp-idf`），`source scripts/env.sh` 后 `idf.py --version` 有输出
+- [ ] ESP-IDF **v6.1.1** 已装。本机现役为 EIM 树 `~/esp/eim/v6.1.1/esp-idf`，`scripts/env61.sh`（build/flash 默认调用）走 `~/.espressif/tools/activate_idf_v6.1.1.sh`，安装：`eim install -i v6.1.1`；`source scripts/env61.sh` 后 `idf.py --version` 应输出 `v6.1.1`
+- [ ] 预留 `ESP_IDF_DIR` / `IDF61_ACTIVATE` 覆盖点：其他机器路径不同时用环境变量指过去，不必改脚本
 - [ ] 板子用 **USB-UART 那个 Type-C 口**接电脑（另一个是 OTG，不供电不烧录）
 - [ ] 电源拨动开关拨到 ON，PWR 灯亮
 

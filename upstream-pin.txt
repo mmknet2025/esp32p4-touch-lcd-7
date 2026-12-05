@@ -1,0 +1,16 @@
+# 第三方参考树 pin（不在本仓库内，需自行 clone）
+#
+# 用途：仅 0.6 对照线 / 冒烟工程使用（scripts/build-cockpit.sh、flash-cockpit.sh、
+#       build-smoke08.sh、backup-to-nas.sh）；主线 firmware/tablet-os 已解耦，不需要此树。
+#
+# 获取：
+#   git clone https://github.com/waveshareteam/ESP32-P4-WIFI6-Touch-LCD-X.git upstream/board-repo
+#   git -C upstream/board-repo checkout e5c0590
+#
+# 用途范围说明：upstream/ 已被 .gitignore 排除，clone 后不会污染本仓库状态。
+
+repo: https://github.com/waveshareteam/ESP32-P4-WIFI6-Touch-LCD-X.git
+commit: e5c0590
+commit_date: 2026-11-24
+note: smoke08 Phase 3 complete — VisionOS Glass UI, music_player_08
+verified_at: 2026-12-05 17:10 CST（本机 upstream/board-repo 实际 HEAD）
