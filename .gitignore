@@ -7,7 +7,9 @@ build-*/
 sdkconfig
 sdkconfig.old
 managed_components/
-# dependencies.lock 必须入库：patch-deps.sh 按具体版本打补丁，不锁版本会在别的机器静默失配
+# 主线必须锁组件版本（patch-deps.sh 按具体版本打补丁，不锁会在别的机器静默失配）；诊断工程不锁
+firmware/*/dependencies.lock
+!firmware/tablet-os/dependencies.lock
 
 # 本地工具/日志
 *.log
