@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_partition.h"
@@ -34,7 +35,7 @@ static DictVfsState s_vfs;
 static bool s_inited = false;
 static bool s_ready = false;
 static char s_cur_py[64] = "";
-static char s_predicts[18][32] = {};
+static EXT_RAM_BSS_ATTR char s_predicts[18][32];
 static size_t s_predict_cnt = 0;
 
 static int vfs_open(void *, const char *path, int flags, int)
@@ -191,18 +192,18 @@ bool gp_ime_init(void)
         return false;
     }
 
-    /* 剥除分区尾部擦除态 0xFF 填充 */
-    size_t payload = part->size;
-    while (payload > 0 && buf[payload - 1] == 0xFF) --payload;
-    if (payload < 100000) {
-        ESP_LOGW(TAG, "dict partition appears empty (%u bytes)", (unsigned)payload);
+    /* 仅检查前 16 字节是否全擦除态 0xFF，禁止剥除尾部 0xFF 以免截断合法 NGram 词频表 */
+    bool erased = true;
+    for (size_t i = 0; i < 16 && i < part->size; ++i) {
+        if (buf[i] != 0xFF) { erased = false; break; }
+    }
+    if (erased || part->size < 100000) {
+        ESP_LOGW(TAG, "dict partition appears empty/erased (%u bytes)", (unsigned)part->size);
         heap_caps_free(buf);
         return false;
     }
-    /* 收缩到实际词典大小，少占 PSRAM；失败则保留整块，不致命 */
-    uint8_t *shrunk = static_cast<uint8_t *>(heap_caps_realloc(buf, payload, MALLOC_CAP_SPIRAM));
-    if (shrunk) buf = shrunk;
 
+    size_t payload = part->size;
     s_vfs.data = buf;
     s_vfs.size = payload;
 

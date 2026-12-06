@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# 幂等校验并应用 firmware/tablet-os (Brookesia 0.8 + IDF v6.1.1) 所需 4 处 managed_components 补丁
-# 注：IDF 6.1.1 ppa_srm.c 已原生合入 90°/270° DIG-734 修复，故不改 IDF 源码树。
+# 幂等校验并应用 firmware/tablet-os (Brookesia 0.8 + IDF v6.1.1) 所需 5 处补丁：
+# 4 处 managed_components 补丁 + 1 处 ESP-IDF v6.1.1 esp_driver_ppa/src/ppa_srm.c (#19462 <=) 补丁
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_DIR="${APP_DIR:-$REPO_ROOT/firmware/tablet-os}"
 
 /usr/bin/python3 - "$APP_DIR" <<'PY'
-import pathlib, subprocess, sys
+import os, pathlib, subprocess, sys
 
 app = pathlib.Path(sys.argv[1])
 mc = app / "managed_components"
@@ -55,8 +55,33 @@ base_hpp = mc / "espressif__brookesia_agent_manager/include/brookesia/agent_mana
 patch_file = app / "patches/0001-agent_manager-reconfigure-decoder-rate.patch"
 if not base_hpp.exists():
     sys.exit(f"FATAL: missing {base_hpp}")
-if "reconfigure_decoder_rate" in base_hpp.read_text(encoding="utf-8"):
-    print("OK (already patched): agent_manager base.hpp [reconfigure_decoder_rate]")
+base_src = base_hpp.read_text(encoding="utf-8")
+old_v1 = """    // TTS decoder 动态速率：按云端协商采样率重配（上行 encoder 不变）；agent_xiaozhi AUDIO_CHANNEL_OPENED 调用
+    bool reconfigure_decoder_rate(uint32_t rate)
+    {
+        if (audio_config_.decoder.general.sample_rate == rate) return true;
+        audio_config_.decoder.general.sample_rate = rate;
+        stop_audio_decoder();
+        return start_audio_decoder();
+    }"""
+new_v2 = """    // TTS decoder 动态速率：按云端协商采样率重配（上行 encoder 不变）；agent_xiaozhi AUDIO_CHANNEL_OPENED 调用
+    bool reconfigure_decoder_rate(uint32_t rate)
+    {
+        if (is_decoder_started() && audio_config_.decoder.general.sample_rate == rate) return true;
+        uint32_t prev_rate = audio_config_.decoder.general.sample_rate;
+        audio_config_.decoder.general.sample_rate = rate;
+        stop_audio_decoder();
+        if (!start_audio_decoder()) {
+            audio_config_.decoder.general.sample_rate = prev_rate;
+            return false;
+        }
+        return true;
+    }"""
+if "prev_rate" in base_src:
+    print("OK (already patched): agent_manager base.hpp [reconfigure_decoder_rate v2]")
+elif old_v1 in base_src:
+    base_hpp.write_text(base_src.replace(old_v1, new_v2, 1), encoding="utf-8")
+    print("PATCHED (upgraded v1->v2): agent_manager base.hpp [reconfigure_decoder_rate]")
 else:
     subprocess.run(["patch", "-p1", "-i", str(patch_file)], cwd=str(app), check=True)
     print("PATCHED: agent_manager base.hpp [reconfigure_decoder_rate]")
@@ -74,4 +99,21 @@ if "LOCAL PATCH 0004" in ap_cpp.read_text(encoding="utf-8"):
 else:
     subprocess.run(["patch", "-p1", "-i", str(patch4_file)], cwd=str(app), check=True)
     print("PATCHED: esp-audio-player audio_player.cpp [stop-from-pause-idle]")
+
+# 5. ESP-IDF v6.1.1 esp_driver_ppa/src/ppa_srm.c (espressif/esp-idf#19462: < -> <=)
+idf_root = pathlib.Path(os.environ.get("IDF_PATH", str(pathlib.Path.home() / "esp/eim/v6.1.1/esp-idf")))
+ppa_file = idf_root / "components/esp_driver_ppa/src/ppa_srm.c"
+if not ppa_file.exists():
+    sys.exit(f"FATAL: missing {ppa_file}")
+ppa_src = ppa_file.read_text(encoding="utf-8")
+ppa_done = "((w_left * h_left * out_pixel_depth) <= dma2d_fifo_depth_bits)"
+ppa_anchor = "((w_left * h_left * out_pixel_depth) < dma2d_fifo_depth_bits)"
+ppa_ins = "((w_left * h_left * out_pixel_depth) <= dma2d_fifo_depth_bits) /* LOCAL PATCH 0005: esp-idf#19462 */"
+if ppa_done in ppa_src:
+    print("OK (already patched): esp_driver_ppa ppa_srm.c [esp-idf#19462 <=]")
+elif ppa_src.count(ppa_anchor) == 1:
+    ppa_file.write_text(ppa_src.replace(ppa_anchor, ppa_ins, 1), encoding="utf-8")
+    print("PATCHED: esp_driver_ppa ppa_srm.c [esp-idf#19462 <=]")
+else:
+    sys.exit(f"FATAL: anchor mismatch in {ppa_file}")
 PY

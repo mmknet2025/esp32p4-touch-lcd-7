@@ -109,9 +109,11 @@ private:
     std::vector<std::string> wake_words_;
     std::string wakenet_model_name_;
     std::vector<int16_t> input_buffer_;
+    std::vector<int16_t> feed_scratch_;
     std::vector<int16_t> output_buffer_;
     std::array<int16_t, PCM_FRAME_SAMPLES> callback_frame_{};
     std::atomic<bool> vad_speaking_{false};
+    std::atomic<int> active_feeds_{0};
 
     WakeWordCallback wake_word_callback_;
     PcmFrameCallback pcm_frame_callback_;

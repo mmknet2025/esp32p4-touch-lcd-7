@@ -25,7 +25,7 @@ esptool.py --chip esp32p4 -p /dev/ttyACM0 chip_id
 
 **这条必须过**：
 - 报 `Chip is ESP32-P4 (revision v3.x)` ⇒ 用默认 `rev3_x` 配置，路径正确
-- 报 `revision v1.x` ⇒ 必须按 `docs/silicon-revisions_ZH.md` 用 `rev1_3.defaults` 重编，否则烧进去也起不来
+- 报 `revision v1.x` ⇒ 必须使用 `rev1_3.defaults` 重编（详见 `docs/board.md` 与 `docs/known-issues.md`），否则烧进去也起不来
 
 ## 2. 编译（不依赖硬件，可先做）
 
@@ -42,6 +42,8 @@ idf.py build
 若 `idf.py menuconfig` 里看到的是 10.1 英寸，说明覆盖没生效，回去删 sdkconfig 重来。
 
 ## 3. 烧录 + 观察
+
+> ⚠️ **生产平板红线警告**：`firmware/lvgl-starter` 的 `idf.py flash` 会烧录并覆盖芯片分区表（`partitions.csv`）与出厂布局，**严禁直接对现役生产平板执行**，否则将破坏 `nvs` / `storage` / `dict` 分区；生产固件更新请始终使用 `scripts/flash.sh`（仅刷 `0x200000` app 槽）。
 
 ```sh
 idf.py -p /dev/ttyACM0 flash monitor        # 退出 monitor: Ctrl+]

@@ -27,6 +27,7 @@ struct Actions {
     std::function<void()> on_media_next;
     std::function<void(bool)> on_mic_mute_toggle;
     std::function<void(bool)> on_ducking_toggle;
+    std::function<void(bool)> on_chime_toggle;
 };
 
 bool init(lv_display_t *disp, const lv_font_t *zh_font, Actions actions);

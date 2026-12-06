@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# [DEPRECATED / 历史 smoke 归档脚本] 现役 v0.8.0 固件请改用 scripts/patch-deps.sh（含 IDF ppa_srm.c #19462 补丁）
 # 幂等校验并应用 Brookesia 0.8 (IDF 6.1.1) 线所需 3 处 managed_components 补丁
 # 注：IDF 6.1.1 ppa_srm.c 已原生合入 90°/270° DIG-734 修复，故不改 IDF 源码树。
 set -euo pipefail

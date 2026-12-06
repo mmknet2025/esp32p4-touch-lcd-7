@@ -6,6 +6,7 @@
 #include "music_player_08.hpp"
 #include "music_backend_08.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -104,8 +105,8 @@ public:
 
     bool show();
     void hide(bool is_close = false, bool to_mini = false);
-    bool isVisible() const { return root_ && !lv_obj_has_flag(root_, LV_OBJ_FLAG_HIDDEN); }
-    bool isRunning() const { return running_; }
+    bool isVisible() const { return visible_.load(std::memory_order_acquire); }
+    bool isRunning() const { return running_.load(std::memory_order_acquire); }
     void setCallbacks(std::function<void()> on_to_mini, std::function<void()> on_min, std::function<void()> on_cls) {
         on_to_mini_cb_ = std::move(on_to_mini);
         on_min_cb_ = std::move(on_min);
@@ -120,7 +121,8 @@ public:
 
 private:
     lv_obj_t *root_ = nullptr;
-    bool running_ = false;
+    std::atomic<bool> running_{false};
+    std::atomic<bool> visible_{false};
     std::function<void()> on_to_mini_cb_;
     std::function<void()> on_min_cb_;
     std::function<void()> on_cls_cb_;
@@ -132,10 +134,8 @@ private:
     void buildToolsPanel(lv_obj_t *parent);
     void buildSearchModal(lv_obj_t *scr);
     void switchTab(int tab);
-    void updateCornerModeIcon();
     void rebuildLocalList(const music_svc::UiSnapshot &snap);
     void rebuildNetList(const music_svc::UiSnapshot &snap);
-    void rebuildRadioList(const music_svc::UiSnapshot &snap);
     void updateToolsPanelState(const music_svc::UiSnapshot &snap);
     void showTopPill(const std::string &msg, bool ok);
     void hideTopPill();
@@ -150,7 +150,7 @@ private:
 
     lv_timer_t *ui_timer_ = nullptr;
     bool ui_built_ = false;
-    int active_tab_ = 0;            /* 0=本地, 1=网络, 2=电台, 3=实用 */
+    int active_tab_ = 0;            /* 0=本地, 1=网络, 2=功能 */
     int swiped_local_idx_ = -1;
     int swipe_start_x_ = 0;
     int swipe_start_y_ = 0;
@@ -158,11 +158,14 @@ private:
     bool swipe_consumed_click_ = false;
     uint32_t last_local_rev_ = 0xFFFFFFFF;
     uint32_t last_net_rev_ = 0xFFFFFFFF;
-    uint32_t last_radio_rev_ = 0xFFFFFFFF;
     uint32_t last_cover_rev_ = 0xFFFFFFFF;
     int last_active_local_ = -2;
     int last_active_net_ = -2;
-    std::string last_active_radio_;
+    size_t last_tab_local_cnt_ = 0xFFFFFFFF;
+    int last_tab_dl_pct_ = -1;
+    int last_tab_vol_ = -1;
+    int last_tab_sleep_ = -1;
+    int64_t last_vol_commit_us_ = 0;
     music_svc::DlState last_dl_state_ = music_svc::DlState::IDLE;
     int last_dl_idx_ = -1;
     int last_dl_percent_ = -1;
@@ -197,9 +200,11 @@ private:
     lv_obj_t *cover_count_lbl_ = nullptr;
     lv_obj_t *cover_title_lbl_ = nullptr;
     lv_obj_t *cover_now_lbl_ = nullptr;
-    lv_obj_t *tab_tiles_[4] = {};
-    lv_obj_t *tab_icos_[4] = {};
-    lv_obj_t *tab_lbls_[4] = {};
+    lv_obj_t *tab_tiles_[3] = {};
+    lv_obj_t *tab_icos_[3] = {};
+    lv_obj_t *tab_lbls_[3] = {};
+    lv_obj_t *tab_subs_[3] = {};
+    lv_obj_t *tab_pills_[3] = {};
 
     /* 右栏顶头 & 列表 & 实用面板 */
     lv_obj_t *right_title_lbl_ = nullptr;
@@ -231,7 +236,6 @@ private:
     lv_obj_t *mode_lbl_ = nullptr;
     lv_obj_t *transport_play_lbl_ = nullptr;
     lv_obj_t *corner_mode_btn_ = nullptr;
-    lv_obj_t *corner_mode_lbl_ = nullptr;
 
     /* 中文拼音搜歌弹窗 */
     lv_obj_t *search_modal_ = nullptr;
@@ -260,11 +264,14 @@ bool MusicPlayer::run(void)
 
     last_local_rev_ = 0xFFFFFFFF;
     last_net_rev_ = 0xFFFFFFFF;
-    last_radio_rev_ = 0xFFFFFFFF;
     last_cover_rev_ = 0xFFFFFFFF;
     last_active_local_ = -2;
     last_active_net_ = -2;
-    last_active_radio_.clear();
+    last_tab_local_cnt_ = 0xFFFFFFFF;
+    last_tab_dl_pct_ = -1;
+    last_tab_vol_ = -1;
+    last_tab_sleep_ = -1;
+    last_vol_commit_us_ = 0;
     last_sleep_min_ = -1;
     last_bright_pct_ = -1;
     last_ui_vol_ = -1;
@@ -287,6 +294,7 @@ bool MusicPlayer::run(void)
     lv_obj_update_layout(root_);
     ESP_LOGI(TAG, "MusicPlayer UI ready: %dx%d", (int)lv_obj_get_width(root_), (int)lv_obj_get_height(root_));
     ui_built_ = true;
+    visible_.store(true, std::memory_order_release);
     music_svc::setUiVisible(true);
     switchTab(active_tab_);
 
@@ -301,8 +309,12 @@ bool MusicPlayer::run(void)
 
 bool MusicPlayer::show(void)
 {
-    running_ = true;
-    if (!root_) return run();
+    running_.store(true, std::memory_order_release);
+    if (!root_) {
+        bool ok = run();
+        if (!ok) running_.store(false, std::memory_order_release);
+        return ok;
+    }
     lv_obj_remove_flag(root_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(root_);
     /* hide(true) 会走 music_svc::shutdown()（s_service_ready=false），而 root_ 仍保留，
@@ -310,18 +322,22 @@ bool MusicPlayer::show(void)
        否则所有播控在 !s_service_ready 处直接 return，表现为「关闭音乐再进永久失效」。 */
     if (!music_svc::isRunning() && !music_svc::init()) {
         ESP_LOGE(TAG, "MusicPlayer::show: backend re-init failed");
+        running_.store(false, std::memory_order_release);
+        visible_.store(false, std::memory_order_release);
         return false;
     }
+    visible_.store(true, std::memory_order_release);
     return resume();
 }
 
 void MusicPlayer::hide(bool is_close, bool to_mini)
 {
+    visible_.store(false, std::memory_order_release);
     if (search_modal_) lv_obj_add_flag(search_modal_, LV_OBJ_FLAG_HIDDEN);
     pause();
     if (root_) lv_obj_add_flag(root_, LV_OBJ_FLAG_HIDDEN);
     if (is_close) {
-        running_ = false;
+        running_.store(false, std::memory_order_release);
         music_svc::shutdown();
         if (on_cls_cb_) on_cls_cb_();
     } else if (to_mini) {
@@ -359,6 +375,8 @@ bool MusicPlayer::resume(void)
 
 bool MusicPlayer::close(void)
 {
+    visible_.store(false, std::memory_order_release);
+    running_.store(false, std::memory_order_release);
     music_svc::setUiVisible(false);
     if (ui_timer_) { lv_timer_delete(ui_timer_); ui_timer_ = nullptr; }
     ui_built_ = false;
@@ -450,7 +468,7 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
     lv_obj_set_style_bg_grad_dir(cover_card, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_clip_corner(cover_card, true, 0);
 
-    /* 动态专辑封面底图层 (480×472)，无封面或电台时自动隐藏并显示下方珠光唱片 */
+    /* 动态专辑封面底图层 (480×472)，无封面时自动隐藏并显示下方珠光唱片 */
     cover_img_ = lv_image_create(cover_card);
     lv_obj_set_size(cover_img_, music_svc::COVER_W, music_svc::COVER_H);
     lv_obj_set_pos(cover_img_, 0, 0);
@@ -516,10 +534,10 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
 
     /* 封面底部三行元数据 */
     cover_count_lbl_ = lv_label_create(cover_card);
-    lv_label_set_text(cover_count_lbl_, "0 Songs");
-    lv_obj_set_style_text_font(cover_count_lbl_, &lv_font_montserrat_16, 0);
+    lv_label_set_text(cover_count_lbl_, "LOCAL · 0 首");
+    lv_obj_set_style_text_font(cover_count_lbl_, f, 0);
     lv_obj_set_style_text_color(cover_count_lbl_, lv_color_hex(0x475569), 0);
-    lv_obj_set_pos(cover_count_lbl_, 110, 362);
+    lv_obj_set_pos(cover_count_lbl_, 110, 354);
 
     cover_title_lbl_ = lv_label_create(cover_card);
     lv_label_set_text(cover_title_lbl_, "默认歌单");
@@ -527,7 +545,7 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
     lv_obj_set_width(cover_title_lbl_, 352);
     lv_obj_set_style_text_font(cover_title_lbl_, f, 0);
     lv_obj_set_style_text_color(cover_title_lbl_, C_TEXT_PRI(), 0);
-    lv_obj_set_pos(cover_title_lbl_, 110, 386);
+    lv_obj_set_pos(cover_title_lbl_, 110, 382);
 
     cover_now_lbl_ = lv_label_create(cover_card);
     lv_label_set_text(cover_now_lbl_, "点击曲目或搜索开始播放");
@@ -535,17 +553,18 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
     lv_obj_set_width(cover_now_lbl_, 352);
     lv_obj_set_style_text_font(cover_now_lbl_, f, 0);
     lv_obj_set_style_text_color(cover_now_lbl_, C_TEXT_SEC(), 0);
-    lv_obj_set_pos(cover_now_lbl_, 110, 416);
+    lv_obj_set_pos(cover_now_lbl_, 110, 414);
 
-    /* --- 3.3 左下 4 个大圆角玻璃方块 Tab (y=566, 4× 111×122, gap=12, r=18) --- */
-    static const char *TAB_ICONS[4] = {
-        LV_SYMBOL_DIRECTORY, LV_SYMBOL_DOWNLOAD, LV_SYMBOL_WIFI, LV_SYMBOL_SETTINGS
+    /* --- 3.3 左下 3 个大圆角玻璃方块 Tab (y=566, 3× 152×122, gap=12, r=20, 总宽 480) --- */
+    static const char *TAB_ICONS[3] = {
+        LV_SYMBOL_DIRECTORY, LV_SYMBOL_DOWNLOAD, LV_SYMBOL_SETTINGS
     };
-    static const char *TAB_NAMES[4] = { "本地", "网路", "电台", "功能" };
-    for (int i = 0; i < 4; ++i) {
-        lv_obj_t *tile = make_glass(left_col, C_WHITE(), 24, C_WHITE(), 28, 18, 1);
-        lv_obj_set_size(tile, 111, 122);
-        lv_obj_set_pos(tile, i * (111 + 12), 566);
+    static const char *TAB_NAMES[3] = { "本地", "网络", "功能" };
+    static const char *TAB_SUBS[3]  = { "0 首", "QQ 320k", "音量 75%" };
+    for (int i = 0; i < 3; ++i) {
+        lv_obj_t *tile = make_glass(left_col, C_WHITE(), 24, C_WHITE(), 28, 20, 1);
+        lv_obj_set_size(tile, 152, 122);
+        lv_obj_set_pos(tile, i * (152 + 12), 566);
         lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_user_data(tile, reinterpret_cast<void *>(static_cast<intptr_t>(i)));
 
@@ -553,13 +572,25 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
         lv_label_set_text(ico, TAB_ICONS[i]);
         lv_obj_set_style_text_font(ico, &lv_font_montserrat_26, 0);
         lv_obj_set_style_text_color(ico, C_TEXT_SEC(), 0);
-        lv_obj_align(ico, LV_ALIGN_TOP_MID, 0, 26);
+        lv_obj_align(ico, LV_ALIGN_TOP_MID, 0, 18);
 
         lv_obj_t *lbl = lv_label_create(tile);
         lv_label_set_text(lbl, TAB_NAMES[i]);
         lv_obj_set_style_text_font(lbl, f, 0);
         lv_obj_set_style_text_color(lbl, C_TEXT_SEC(), 0);
-        lv_obj_align(lbl, LV_ALIGN_BOTTOM_MID, 0, -22);
+        lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, 52);
+
+        lv_obj_t *sub = lv_label_create(tile);
+        lv_label_set_text(sub, TAB_SUBS[i]);
+        lv_obj_set_style_text_font(sub, f, 0);
+        lv_obj_set_style_text_color(sub, C_TEXT_MUTE(), 0);
+        lv_obj_set_style_text_opa(sub, 195, 0);
+        lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, 82);
+
+        lv_obj_t *pill = make_glass(tile, C_TEXT_PRI(), LV_OPA_COVER, C_TEXT_PRI(), 0, 2, 0);
+        lv_obj_set_size(pill, 36, 4);
+        lv_obj_align(pill, LV_ALIGN_BOTTOM_MID, 0, -6);
+        lv_obj_add_flag(pill, LV_OBJ_FLAG_HIDDEN);
 
         lv_obj_add_event_cb(tile, [](lv_event_t *e) {
             auto *self = static_cast<MusicPlayer *>(lv_event_get_user_data(e));
@@ -571,6 +602,8 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
         tab_tiles_[i] = tile;
         tab_icos_[i] = ico;
         tab_lbls_[i] = lbl;
+        tab_subs_[i] = sub;
+        tab_pills_[i] = pill;
     }
 
     /* ==================== 4. 右栏 (x=518, y=16, w=744, h=688) ==================== */
@@ -657,7 +690,7 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
     /* --- 4.3 第 4 格「实用」控制面板 (744×552, y=62) --- */
     buildToolsPanel(right_col);
 
-    /* --- 4.4 底部播控条 (744×68, y=620，右下角音乐/电台图标联动) --- */
+    /* --- 4.4 底部播控条 (744×68, y=620) --- */
     lv_obj_t *tbar = lv_obj_create(right_col);
     lv_obj_remove_style_all(tbar);
     lv_obj_set_size(tbar, 744, 68);
@@ -937,23 +970,35 @@ void MusicPlayer::buildToolsPanel(lv_obj_t *parent)
     lv_obj_add_event_cb(vol_slider_, [](lv_event_t *e) {
         auto *self = static_cast<MusicPlayer *>(lv_event_get_user_data(e));
         int v = (int)lv_slider_get_value(self->vol_slider_);
-        if (v == self->last_ui_vol_) return;
-        self->last_ui_vol_ = v;
-        music_svc::setVolume(v);
-        if (self->vol_badge_) {
-            char b[16];
-            snprintf(b, sizeof(b), "%d%%", v);
-            lv_label_set_text(self->vol_badge_, b);
+        if (v != self->last_ui_vol_) {
+            self->last_ui_vol_ = v;
+            if (self->vol_badge_) {
+                char b[16];
+                snprintf(b, sizeof(b), "%d%%", v);
+                lv_label_set_text(self->vol_badge_, b);
+            }
+        }
+        int64_t now_us = esp_timer_get_time();
+        if (lv_event_get_code(e) == LV_EVENT_RELEASED || (now_us - self->last_vol_commit_us_) >= 120000LL) {
+            self->last_vol_commit_us_ = now_us;
+            music_svc::setVolume(v);
         }
     }, LV_EVENT_VALUE_CHANGED, this);
+    lv_obj_add_event_cb(vol_slider_, [](lv_event_t *e) {
+        auto *self = static_cast<MusicPlayer *>(lv_event_get_user_data(e));
+        int v = (int)lv_slider_get_value(self->vol_slider_);
+        self->last_ui_vol_ = v;
+        self->last_vol_commit_us_ = esp_timer_get_time();
+        music_svc::setVolume(v);
+    }, LV_EVENT_RELEASED, this);
 
-    /* 5) 右下卡：平板独立直连网络 & TF 卡存储状态 (364×172, x=380, y=378) */
+    /* 5) 右下卡：本地曲库 & TF 卡存储状态 (364×172, x=380, y=378) */
     lv_obj_t *c_sd = make_glass(tools_panel_, C_WHITE(), 155, C_WHITE(), 220, 16, 1);
     lv_obj_set_size(c_sd, 364, 172);
     lv_obj_set_pos(c_sd, 380, 378);
 
     lv_obj_t *nt1 = lv_label_create(c_sd);
-    lv_label_set_text(nt1, "独立联网 & TF 卡");
+    lv_label_set_text(nt1, "本地曲库 & TF 卡");
     lv_obj_set_style_text_font(nt1, f, 0);
     lv_obj_set_style_text_color(nt1, C_TEXT_PRI(), 0);
     lv_obj_set_pos(nt1, 16, 14);
@@ -970,11 +1015,10 @@ void MusicPlayer::buildToolsPanel(lv_obj_t *parent)
     lv_obj_add_event_cb(rescan_b, [](lv_event_t *e) {
         (void)e;
         music_svc::rescanLocal(false);
-        music_svc::loadRadios();
     }, LV_EVENT_CLICKED, nullptr);
 
     sd_info_lbl_ = lv_label_create(c_sd);
-    lv_label_set_text(sd_info_lbl_, "平板直连外网 · 无需主机\nTF 卡：正在读取容量…");
+    lv_label_set_text(sd_info_lbl_, "QQ 曲库 · TF 卡本地缓存\nTF 卡：正在读取容量…");
     lv_obj_set_width(sd_info_lbl_, 332);
     lv_obj_set_style_text_font(sd_info_lbl_, f, 0);
     lv_obj_set_style_text_color(sd_info_lbl_, C_TEXT_SEC(), 0);
@@ -986,7 +1030,7 @@ void MusicPlayer::updateCompactVu(float l_db, float r_db)
     float avg = (l_db + r_db) * 0.5f;
     disp_vu_db_ = (avg > disp_vu_db_) ? (disp_vu_db_ * 0.28f + avg * 0.72f)
                                       : (disp_vu_db_ * 0.80f + avg * 0.20f);
-    if (active_tab_ != 3 || !vu_needle_) return;
+    if (active_tab_ != 2 || !vu_needle_) return;
 
     float norm = (disp_vu_db_ + 46.0f) / 46.0f;
     if (norm < 0.0f) norm = 0.0f;
@@ -1008,7 +1052,7 @@ void MusicPlayer::updateCompactVu(float l_db, float r_db)
 
 void MusicPlayer::updateToolsPanelState(const music_svc::UiSnapshot &snap)
 {
-    if (active_tab_ != 3) return;
+    if (active_tab_ != 2) return;
     static const int SLEEP_MINS[4] = { 0, 15, 30, 60 };
     if (snap.sleep_total_min != last_sleep_min_) {
         last_sleep_min_ = snap.sleep_total_min;
@@ -1060,10 +1104,10 @@ void MusicPlayer::updateToolsPanelState(const music_svc::UiSnapshot &snap)
     if (sd_info_lbl_) {
         char ib[160];
         if (snap.sd_mounted && snap.sd_total_mb > 0) {
-            snprintf(ib, sizeof(ib), "直连外网 · 无需主机\nTF 卡可用 %.1f / %.1f GB",
+            snprintf(ib, sizeof(ib), "QQ 曲库 · TF 卡本地缓存\nTF 卡可用 %.1f / %.1f GB",
                      (double)snap.sd_free_mb / 1024.0, (double)snap.sd_total_mb / 1024.0);
         } else {
-            snprintf(ib, sizeof(ib), "直连外网 · 无需主机\n%s",
+            snprintf(ib, sizeof(ib), "QQ 曲库 · TF 卡本地缓存\n%s",
                      snap.sd_mounted ? "TF 卡已挂载" : "未检测到 TF 卡（示例模式）");
         }
         if (strcmp(lv_label_get_text(sd_info_lbl_), ib) != 0) lv_label_set_text(sd_info_lbl_, ib);
@@ -1071,29 +1115,15 @@ void MusicPlayer::updateToolsPanelState(const music_svc::UiSnapshot &snap)
 }
 
 /* -------------------------------------------------------------------------- */
-/* Tab 切换 + 右下角图标联动（本地/网络=音乐符号 ♪，电台=电台广播符号）         */
+/* Tab 切换（3 Tab：本地 / 网络 / 功能）                                       */
 /* -------------------------------------------------------------------------- */
-void MusicPlayer::updateCornerModeIcon()
-{
-    return;
-    if (active_tab_ == 2) {
-        /* 电台页面：右下角切换为电台广播符号 */
-        lv_label_set_text(corner_mode_lbl_, LV_SYMBOL_WIFI);
-        lv_obj_set_style_text_color(corner_mode_lbl_, C_AMBER(), 0);
-    } else {
-        /* 本地 / 网络页面：右下角保持音乐符号 ♪ */
-        lv_label_set_text(corner_mode_lbl_, LV_SYMBOL_AUDIO);
-        lv_obj_set_style_text_color(corner_mode_lbl_, C_EMERALD(), 0);
-    }
-}
-
 void MusicPlayer::switchTab(int tab)
 {
-    if (tab < 0 || tab > 3) tab = 0;
+    if (tab < 0 || tab > 2) tab = 0;
     active_tab_ = tab;
     swiped_local_idx_ = -1;
 
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 3; ++i) {
         bool on = (i == active_tab_);
         if (tab_tiles_[i]) {
             lv_obj_set_style_bg_color(tab_tiles_[i], on ? C_WHITE() : C_TEXT_PRI(), 0);
@@ -1103,22 +1133,24 @@ void MusicPlayer::switchTab(int tab)
         }
         if (tab_icos_[i]) lv_obj_set_style_text_color(tab_icos_[i], on ? C_TEXT_PRI() : C_WHITE(), 0);
         if (tab_lbls_[i]) lv_obj_set_style_text_color(tab_lbls_[i], on ? C_TEXT_PRI() : C_WHITE(), 0);
+        if (tab_subs_[i]) lv_obj_set_style_text_color(tab_subs_[i], on ? C_TEXT_SEC() : C_WHITE(), 0);
+        if (tab_pills_[i]) {
+            if (on) lv_obj_clear_flag(tab_pills_[i], LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_add_flag(tab_pills_[i], LV_OBJ_FLAG_HIDDEN);
+        }
     }
 
-    updateCornerModeIcon();
-
-    if (active_tab_ == 3) {
+    if (active_tab_ == 2) {
         if (list_area_) lv_obj_add_flag(list_area_, LV_OBJ_FLAG_HIDDEN);
         if (tools_panel_) lv_obj_clear_flag(tools_panel_, LV_OBJ_FLAG_HIDDEN);
         if (right_title_lbl_) lv_label_set_text(right_title_lbl_, "功能控制");
-        if (right_sub_lbl_) lv_label_set_text(right_sub_lbl_, "睡眠定时 · 亮度音量 · 独立直连");
+        if (right_sub_lbl_) lv_label_set_text(right_sub_lbl_, "睡眠定时 · 亮度音量 · 本地曲库");
     } else {
         if (tools_panel_) lv_obj_add_flag(tools_panel_, LV_OBJ_FLAG_HIDDEN);
         if (list_area_) lv_obj_clear_flag(list_area_, LV_OBJ_FLAG_HIDDEN);
         /* 强制按新 Tab 重建列表 */
         last_local_rev_ = 0xFFFFFFFF;
         last_net_rev_ = 0xFFFFFFFF;
-        last_radio_rev_ = 0xFFFFFFFF;
     }
 }
 
@@ -1322,7 +1354,7 @@ void MusicPlayer::rebuildNetList(const music_svc::UiSnapshot &snap)
     last_dl_percent_ = -1;
     const lv_font_t *f = ui_font();
 
-    if (right_title_lbl_) lv_label_set_text(right_title_lbl_, "网路歌曲");
+    if (right_title_lbl_) lv_label_set_text(right_title_lbl_, "网络歌曲");
     if (right_sub_lbl_) {
         lv_label_set_text(right_sub_lbl_,
                           snap.search_status.empty()
@@ -1418,72 +1450,6 @@ void MusicPlayer::rebuildNetList(const music_svc::UiSnapshot &snap)
 }
 
 /* -------------------------------------------------------------------------- */
-/* 电台列表重建（10 套平板直连 MP3 FM，无需主机）                               */
-/* -------------------------------------------------------------------------- */
-void MusicPlayer::rebuildRadioList(const music_svc::UiSnapshot &snap)
-{
-    if (!list_area_ || active_tab_ != 2) return;
-    lv_obj_clean(list_area_);
-    dl_fill_bar_ = nullptr;
-    dl_pct_lbl_ = nullptr;
-    last_dl_percent_ = -1;
-    const lv_font_t *f = ui_font();
-
-    if (right_title_lbl_) lv_label_set_text(right_title_lbl_, "电台列表");
-    if (right_sub_lbl_) lv_label_set_text(right_sub_lbl_, "平板直连 10 套国内 MP3 FM · 无需主机");
-
-    auto radios = music_svc::getRadioStations();
-    for (size_t i = 0; i < radios.size(); ++i) {
-        const auto &r = radios[i];
-        bool is_live = (snap.source_kind == music_svc::SourceKind::RADIO && snap.active_radio_id == r.id);
-
-        lv_obj_t *row = make_glass(list_area_,
-                                   is_live ? C_EMERALD() : C_WHITE(),
-                                   is_live ? 34 : 145,
-                                   is_live ? C_EMERALD() : C_WHITE(),
-                                   is_live ? 130 : 210, 14, 1);
-        lv_obj_set_size(row, LIST_ROW_W, LIST_ROW_H);
-        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_user_data(row, reinterpret_cast<void *>(static_cast<intptr_t>(i)));
-
-        lv_obj_t *idx_l = lv_label_create(row);
-        char ib[12];
-        snprintf(ib, sizeof(ib), "%u", (unsigned)(i + 1));
-        lv_label_set_text(idx_l, ib);
-        lv_obj_set_style_text_font(idx_l, &lv_font_montserrat_20, 0);
-        lv_obj_set_style_text_color(idx_l, is_live ? C_EMERALD() : C_TEXT_SEC(), 0);
-        lv_obj_set_pos(idx_l, 14, 21);
-
-        lv_obj_t *tl = lv_label_create(row);
-        lv_label_set_text(tl, r.name.c_str());
-        lv_label_set_long_mode(tl, LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_set_width(tl, 544);
-        lv_obj_set_style_text_font(tl, f, 0);
-        lv_obj_set_style_text_color(tl, is_live ? C_EMERALD() : C_TEXT_PRI(), 0);
-        lv_obj_set_pos(tl, 50, 10);
-
-        lv_obj_t *ml = lv_label_create(row);
-        lv_label_set_text(ml, r.sub.c_str());
-        lv_obj_set_style_text_font(ml, f, 0);
-        lv_obj_set_style_text_color(ml, C_TEXT_MUTE(), 0);
-        lv_obj_set_pos(ml, 50, 36);
-
-        lv_obj_t *tag = lv_label_create(row);
-        lv_label_set_text(tag, is_live ? "LIVE" : LV_SYMBOL_PLAY);
-        lv_obj_set_style_text_font(tag, &lv_font_montserrat_16, 0);
-        lv_obj_set_style_text_color(tag, is_live ? C_CORAL() : C_TEXT_SEC(), 0);
-        lv_obj_align(tag, LV_ALIGN_RIGHT_MID, -18, 0);
-
-        lv_obj_add_event_cb(row, [](lv_event_t *e) {
-            lv_obj_t *target = static_cast<lv_obj_t *>(lv_event_get_current_target(e));
-            size_t idx = static_cast<size_t>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(target)));
-            auto list = music_svc::getRadioStations();
-            if (idx < list.size()) music_svc::playRadioById(list[idx].id);
-        }, LV_EVENT_CLICKED, nullptr);
-    }
-}
-
-/* -------------------------------------------------------------------------- */
 /* 顶部灵动岛胶囊 (✓ 下载完成 ✕)                                               */
 /* -------------------------------------------------------------------------- */
 void MusicPlayer::showTopPill(const std::string &msg, bool ok)
@@ -1516,7 +1482,7 @@ void MusicPlayer::onUiTick()
     std::string toast_msg;
     bool toast_ok = true, open_search = false;
     music_svc::consumeUiEvents(req_tab, toast_msg, toast_ok, open_search);
-    if (req_tab >= 0 && req_tab <= 3) switchTab(req_tab);
+    if (req_tab >= 0 && req_tab <= 2) switchTab(req_tab);
     if (!toast_msg.empty()) showTopPill(toast_msg, toast_ok);
     if (open_search) openSearchModal();
     if (pill_hide_at_us_ > 0 && esp_timer_get_time() >= pill_hide_at_us_) hideTopPill();
@@ -1618,28 +1584,56 @@ void MusicPlayer::onUiTick()
         last_dl_state_ = snap.dl_state;
         last_dl_idx_ = snap.dl_track_idx;
         rebuildNetList(snap);
-    } else if (active_tab_ == 2 && (snap.radio_rev != last_radio_rev_ || snap.active_radio_id != last_active_radio_)) {
-        last_radio_rev_ = snap.radio_rev;
-        last_active_radio_ = snap.active_radio_id;
-        rebuildRadioList(snap);
-    } else if (active_tab_ == 3) {
+    } else if (active_tab_ == 2) {
         updateToolsPanelState(snap);
     }
 
-    /* 更新左侧封面卡片 */
+    /* 同步左下 3 Tab 动态副标题 */
+    if (tab_subs_[0] && snap.local_count != last_tab_local_cnt_) {
+        last_tab_local_cnt_ = snap.local_count;
+        char b0[24];
+        snprintf(b0, sizeof(b0), "%u 首", (unsigned)snap.local_count);
+        lv_label_set_text(tab_subs_[0], b0);
+    }
+    if (tab_subs_[1]) {
+        int dl_p = (snap.dl_state == music_svc::DlState::DOWNLOADING) ? snap.dl_percent : -1;
+        if (dl_p != last_tab_dl_pct_) {
+            last_tab_dl_pct_ = dl_p;
+            if (dl_p >= 0) {
+                char b1[24];
+                snprintf(b1, sizeof(b1), "下载 %d%%", dl_p);
+                lv_label_set_text(tab_subs_[1], b1);
+            } else {
+                lv_label_set_text(tab_subs_[1], "QQ 320k");
+            }
+        }
+    }
+    if (tab_subs_[2] && (snap.volume != last_tab_vol_ || snap.sleep_total_min != last_tab_sleep_)) {
+        last_tab_vol_ = snap.volume;
+        last_tab_sleep_ = snap.sleep_total_min;
+        char b2[24];
+        if (snap.sleep_total_min > 0) snprintf(b2, sizeof(b2), "定时 %d分", snap.sleep_total_min);
+        else snprintf(b2, sizeof(b2), "音量 %d%%", snap.volume);
+        lv_label_set_text(tab_subs_[2], b2);
+    }
+
+    /* 更新左侧封面卡片（标签 / 歌名 / 歌手） */
     if (cover_count_lbl_) {
-        char sc[32];
-        snprintf(sc, sizeof(sc), "%u Songs", (unsigned)snap.local_count);
+        char sc[40];
+        if (snap.source_kind == music_svc::SourceKind::NET_STREAM_DL) {
+            snprintf(sc, sizeof(sc), "QQ 320k · 在线");
+        } else {
+            snprintf(sc, sizeof(sc), "LOCAL · %u 首", (unsigned)snap.local_count);
+        }
         if (strcmp(lv_label_get_text(cover_count_lbl_), sc) != 0) lv_label_set_text(cover_count_lbl_, sc);
     }
     if (cover_title_lbl_) {
-        const char *pt = (snap.source_kind == music_svc::SourceKind::RADIO) ? "国内广播电台"
-                         : (snap.source_kind == music_svc::SourceKind::NET_STREAM_DL) ? "网路热搜" : "默认歌单";
-        if (strcmp(lv_label_get_text(cover_title_lbl_), pt) != 0) lv_label_set_text(cover_title_lbl_, pt);
+        const std::string &ct = snap.now_title.empty() ? std::string("默认歌单") : snap.now_title;
+        if (strcmp(lv_label_get_text(cover_title_lbl_), ct.c_str()) != 0) lv_label_set_text(cover_title_lbl_, ct.c_str());
     }
     if (cover_now_lbl_) {
-        std::string np = snap.now_title.empty() ? "未选择曲目" : ("正在播放：" + snap.now_title);
-        if (strcmp(lv_label_get_text(cover_now_lbl_), np.c_str()) != 0) lv_label_set_text(cover_now_lbl_, np.c_str());
+        const std::string &ca = snap.now_artist.empty() ? std::string("点击曲目或搜索开始播放") : snap.now_artist;
+        if (strcmp(lv_label_get_text(cover_now_lbl_), ca.c_str()) != 0) lv_label_set_text(cover_now_lbl_, ca.c_str());
     }
     if (source_badge_lbl_) {
         std::string sb = "";
@@ -1662,15 +1656,9 @@ void MusicPlayer::onUiTick()
     /* 底部进度条与时间 */
     if (time_lbl_ && prog_bar_) {
         char tb[16];
-        int val = 0;
-        if (snap.source_kind == music_svc::SourceKind::RADIO) {
-            snprintf(tb, sizeof(tb), "LIVE");
-            val = snap.playing ? 1000 : 0;
-        } else {
-            fmt_mss(snap.played_ms, tb, sizeof(tb));
-            val = (snap.est_total_ms > 0) ? (int)((uint64_t)snap.played_ms * 1000ULL / snap.est_total_ms) : 0;
-            if (val > 1000) val = 1000;
-        }
+        fmt_mss(snap.played_ms, tb, sizeof(tb));
+        int val = (snap.est_total_ms > 0) ? (int)((uint64_t)snap.played_ms * 1000ULL / snap.est_total_ms) : 0;
+        if (val > 1000) val = 1000;
         if (last_time_str_ != tb) {
             last_time_str_ = tb;
             lv_label_set_text(time_lbl_, tb);
@@ -1728,6 +1716,7 @@ void init_service() { music_svc::init(); }
 bool register_mcp_tools() { return music_svc::registerMcpTools(); }
 void on_audio_playback_state_changed(const std::string &state) { music_svc::onPlaybackStateChanged(state); }
 void on_agent_voice_state(bool voice_active) { music_svc::onAgentVoiceState(voice_active); }
+void set_voice_ducking(bool enabled) { music_svc::setVoiceDuckingEnabled(enabled); }
 bool has_pending_voice_action() { return music_svc::hasPendingXzAction(); }
 bool has_music_action_this_turn() { return music_svc::hasMusicActionThisTurn(); }
 

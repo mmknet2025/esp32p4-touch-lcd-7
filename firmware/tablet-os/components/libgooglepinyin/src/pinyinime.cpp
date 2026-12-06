@@ -15,6 +15,12 @@
  */
 
 #include <stdlib.h>
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#define IME_PSRAM_BSS EXT_RAM_BSS_ATTR
+#else
+#define IME_PSRAM_BSS
+#endif
 #include "../include/pinyinime.h"
 #include "../include/dicttrie.h"
 #include "../include/matrixsearch.h"
@@ -32,7 +38,7 @@ extern "C" {
   // Used to search Pinyin string and give the best candidate.
   MatrixSearch* matrix_search = NULL;
 
-  char16 predict_buf[kMaxPredictNum][kMaxPredictSize + 1];
+  IME_PSRAM_BSS char16 predict_buf[kMaxPredictNum][kMaxPredictSize + 1];
 
   bool im_open_decoder(const char *fn_sys_dict, const char *fn_usr_dict) {
     if (NULL != matrix_search)

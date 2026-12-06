@@ -72,6 +72,7 @@ struct State {
     size_t cand_page = 0;
     size_t cand_total = 0;
     std::vector<size_t> valid_cands;
+    std::vector<std::string> chip_texts;
     char submit_buf[24] = "确定";
 
     std::function<void(const std::string &)> on_submit;
@@ -612,11 +613,14 @@ void open(const OpenConfig &cfg)
     lv_textarea_set_password_mode(s_ime.ta, cfg.mode == Mode::WifiPassword);
 
     lv_obj_clean(s_ime.chips_row);
+    s_ime.chip_texts.clear();
     if (cfg.quick_chips && cfg.quick_chip_count > 0) {
         const lv_font_t *f = ime_font();
         for (size_t i = 0; i < cfg.quick_chip_count; ++i) {
             const char *txt = cfg.quick_chips[i];
             if (!txt || !txt[0]) continue;
+            size_t chip_idx = s_ime.chip_texts.size();
+            s_ime.chip_texts.emplace_back(txt);
             lv_obj_t *chip = make_glass(s_ime.chips_row, lv_color_hex(0xFFFFFF), 218,
                                         lv_color_hex(0x0F172A), 24, 19, 1);
             lv_obj_set_size(chip, LV_SIZE_CONTENT, 38);
@@ -628,13 +632,13 @@ void open(const OpenConfig &cfg)
             lv_obj_set_style_text_color(l, lv_color_hex(0x334155), 0);
             lv_obj_center(l);
             lv_obj_add_event_cb(chip, [](lv_event_t *e) {
-                const char *val = static_cast<const char *>(lv_event_get_user_data(e));
-                if (val && s_ime.ta) {
-                    lv_textarea_set_text(s_ime.ta, val);
+                size_t idx = static_cast<size_t>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(e)));
+                if (idx < s_ime.chip_texts.size() && s_ime.ta) {
+                    lv_textarea_set_text(s_ime.ta, s_ime.chip_texts[idx].c_str());
                     s_ime.py_buf.clear();
                     submit_and_close();
                 }
-            }, LV_EVENT_CLICKED, const_cast<char *>(txt));
+            }, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<uintptr_t>(chip_idx)));
         }
         lv_obj_remove_flag(s_ime.chips_row, LV_OBJ_FLAG_HIDDEN);
     } else {
@@ -656,8 +660,13 @@ void open(const OpenConfig &cfg)
 void close()
 {
     s_ime.py_buf.clear();
+    s_ime.chip_texts.clear();
     s_ime.on_submit = nullptr;
     s_ime.on_cancel = nullptr;
+    if (s_ime.ta) {
+        lv_textarea_set_text(s_ime.ta, "");
+        lv_textarea_set_password_mode(s_ime.ta, false);
+    }
     if (s_ime.overlay) {
         lv_obj_add_flag(s_ime.overlay, LV_OBJ_FLAG_HIDDEN);
     }

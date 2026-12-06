@@ -44,6 +44,12 @@ static uint32_t keystore_nvs_handle_counter = 0;
 static std::map<uint32_t, std::string> keystore_nvs_nspace_map;
 static std::string keystore_nvs_nspace;
 
+bool is_nvs_not_found_error(const std::string &err)
+{
+    return err.find("ESP_ERR_NVS_NOT_FOUND") != std::string::npos ||
+           err.find("not found") != std::string::npos;
+}
+
 std::expected<std::string, std::string> make_keystore_namespace(std::string_view raw_namespace)
 {
     auto result = StorageHelper::make_kv_namespace({raw_namespace});
@@ -155,7 +161,7 @@ esp_err_t on_keystore_nvs_get_str(nvs_ops_handle_t handle, const char *key, char
     auto key_result = make_keystore_key(key);
     BROOKESIA_CHECK_FALSE_RETURN(key_result, ESP_FAIL, "%1%", key_result.error());
     auto result = StorageHelper::get_key_value<std::string>(nspace, key_result.value());
-    if (!result && result.error().find("ESP_ERR_NVS_NOT_FOUND")) {
+    if (!result && is_nvs_not_found_error(result.error())) {
         BROOKESIA_LOGW("Key '%1%' not found in NVS, returning empty string", key);
         return ESP_ERR_NVS_NOT_FOUND;  // 本地覆盖修复：esp_xiaozhi keystore 兜底只认此错误码（上游 0.8.2 误用 ESP_ERR_NOT_FOUND）
     }
@@ -164,10 +170,13 @@ esp_err_t on_keystore_nvs_get_str(nvs_ops_handle_t handle, const char *key, char
         result, ESP_FAIL, "Failed to get (key: %1%) string from NVS: %2%", key, result.error()
     );
 
-    auto out_len = std::min(*length, result.value().size()) + 1;
-    strncpy(out_value, result.value().c_str(), out_len - 1);
-    out_value[out_len - 1] = '\0';
-    *length = out_len;
+    const size_t required = result.value().size() + 1;
+    if (*length == 0 || required > *length) {
+        *length = required;
+        return ESP_ERR_NVS_INVALID_LENGTH;
+    }
+    memcpy(out_value, result.value().c_str(), required);
+    *length = required;
 
     BROOKESIA_LOGD("Keystore get '%1%':'%2%'", key, out_value);
 
@@ -211,10 +220,13 @@ esp_err_t on_keystore_nvs_get_i32(nvs_ops_handle_t handle, const char *key, int3
     auto key_result = make_keystore_key(key);
     BROOKESIA_CHECK_FALSE_RETURN(key_result, ESP_FAIL, "%1%", key_result.error());
     auto result = StorageHelper::get_key_value<int32_t>(nspace, key_result.value());
-    if (!result && result.error().find("ESP_ERR_NVS_NOT_FOUND")) {
+    if (!result && is_nvs_not_found_error(result.error())) {
         BROOKESIA_LOGW("Key '%1%' not found in NVS, returning empty string", key);
         return ESP_ERR_NVS_NOT_FOUND;  // 本地覆盖修复：esp_xiaozhi keystore 兜底只认此错误码（上游 0.8.2 误用 ESP_ERR_NOT_FOUND）
     }
+    BROOKESIA_CHECK_FALSE_RETURN(
+        result, ESP_FAIL, "Failed to get (key: %1%) i32 from NVS: %2%", key, result.error()
+    );
 
     *out_value = result.value();
 
@@ -274,7 +286,7 @@ esp_err_t on_keystore_nvs_erase_all(nvs_ops_handle_t handle)
 
     auto result = StorageHelper::erase_keys(nspace, {});
     BROOKESIA_CHECK_FALSE_RETURN(
-        result, ESP_FAIL, "Failed to erase all keys from NVS: %2%", result.error()
+        result, ESP_FAIL, "Failed to erase all keys from NVS: %1%", result.error()
     );
 
     return ESP_OK;
@@ -500,9 +512,15 @@ bool XiaoZhi::on_startup()
     });
 
     auto mcp_handles = mcp_tool_registry_.generate_tools();
-    for (auto handle : mcp_handles) {
-        auto ret_add = esp_mcp_add_tool(mcp_engine, reinterpret_cast<esp_mcp_tool_t *>(handle));
-        BROOKESIA_CHECK_ESP_ERR_RETURN(ret_add, false, "Failed to add MCP tool");
+    for (size_t i = 0; i < mcp_handles.size(); ++i) {
+        auto ret_add = esp_mcp_add_tool(mcp_engine, reinterpret_cast<esp_mcp_tool_t *>(mcp_handles[i]));
+        if (ret_add != ESP_OK) {
+            for (size_t j = i; j < mcp_handles.size(); ++j) {
+                esp_mcp_tool_destroy(reinterpret_cast<esp_mcp_tool_t *>(mcp_handles[j]));
+            }
+            BROOKESIA_LOGE("Failed to add MCP tool: %1%", esp_err_to_name(ret_add));
+            return false;
+        }
     }
 
     // Register agent event handler
@@ -516,6 +534,12 @@ bool XiaoZhi::on_startup()
                             ESP_XIAOZHI_CHAT_EVENTS, ESP_EVENT_ANY_ID, agent_event_handler, this, &agent_event_instance_
                         );
     BROOKESIA_CHECK_ESP_ERR_RETURN(ret_register, false, "Failed to register agent event handler");
+    lib_utils::FunctionGuard unregister_event_guard([this]() {
+        if (agent_event_instance_) {
+            esp_event_handler_instance_unregister(ESP_XIAOZHI_CHAT_EVENTS, ESP_EVENT_ANY_ID, agent_event_instance_);
+            agent_event_instance_ = nullptr;
+        }
+    });
 
     // Initialize chat
     esp_xiaozhi_chat_config_t chat_config = ESP_XIAOZHI_CHAT_DEFAULT_CONFIG();
@@ -539,17 +563,27 @@ bool XiaoZhi::on_startup()
     chat_config.has_mqtt_config = get_chat_info().has_mqtt_config;
     chat_config.has_websocket_config = get_chat_info().has_websocket_config;
     chat_config.mcp_engine = mcp_engine;
+    chat_config.owns_mcp_engine = true;
     auto ret_init = esp_xiaozhi_chat_init(&chat_config, &chat_handle_);
     BROOKESIA_CHECK_ESP_ERR_RETURN(ret_init, false, "Failed to init chat");
 
+    destroy_mcp_engine_guard.release();
     is_xiaozhi_initialized_ = true;
+    lib_utils::FunctionGuard deinit_chat_guard([this]() {
+        if (is_xiaozhi_initialized_) {
+            esp_xiaozhi_chat_deinit(chat_handle_);
+            chat_handle_ = 0;
+            is_xiaozhi_initialized_ = false;
+        }
+    });
 
     auto ret = esp_xiaozhi_chat_start(chat_handle_);
     BROOKESIA_CHECK_ESP_ERR_RETURN(ret, false, "Failed to start chat");
 
     is_xiaozhi_started_ = true;
 
-    destroy_mcp_engine_guard.release();
+    deinit_chat_guard.release();
+    unregister_event_guard.release();
 
     return true;
 }
@@ -845,63 +879,76 @@ bool XiaoZhi::on_agent_event(int32_t event_id)
         is_xiaozhi_audio_channel_opened_.store(true);
         interrupting_speaking_.store(false);
         glue_encoder_set_tts_speaking(false);
-        glue_encoder_set_wake(false);   // B2 对话期：关唤醒词（对齐生产 start_dialogue_turn），先保持 voice=false 待提示音播完
-        // A: TTS decoder 按云端协商采样率动态配置（对齐生产 ensure_opus_decoder）；上行 encoder 16k 保持不变
-        {
-            esp_xiaozhi_chat_audio_t ap = {};
-            if (esp_xiaozhi_chat_get_audio_params(chat_handle_, &ap) == ESP_OK && ap.sample_rate > 0 &&
-                get_audio_config().decoder.general.sample_rate != static_cast<uint32_t>(ap.sample_rate)) {
-                BROOKESIA_LOGI("TTS decoder rate %1% -> %2% (cloud negotiated)",
-                               static_cast<int>(get_audio_config().decoder.general.sample_rate), ap.sample_rate);
-                reconfigure_decoder_rate(static_cast<uint32_t>(ap.sample_rate));
-            }
-        }
+        glue_encoder_set_wake(false);   // B2 对话期：立即关唤醒词（对齐生产 start_dialogue_turn），先保持 voice=false 待提示音播完
         task_func = [this]() {
             BROOKESIA_LOG_TRACE_GUARD_WITH_THIS();
+            if (!is_xiaozhi_started() || chat_handle_ == 0 || !is_xiaozhi_audio_channel_opened()) {
+                BROOKESIA_LOGW("Audio channel opened task skipped (stopped or closed)");
+                return;
+            }
             cancel_interrupt_fallback_task();
+            // A: TTS decoder 按云端协商采样率动态配置（在 SvcMgrMain 串行执行，避免与 do_stop/do_suspend 竞态）
+            {
+                esp_xiaozhi_chat_audio_t ap = {};
+                if (esp_xiaozhi_chat_get_audio_params(chat_handle_, &ap) == ESP_OK && ap.sample_rate > 0 &&
+                    get_audio_config().decoder.general.sample_rate != static_cast<uint32_t>(ap.sample_rate)) {
+                    BROOKESIA_LOGI("TTS decoder rate %1% -> %2% (cloud negotiated)",
+                                   static_cast<int>(get_audio_config().decoder.general.sample_rate), ap.sample_rate);
+                    if (!reconfigure_decoder_rate(static_cast<uint32_t>(ap.sample_rate))) {
+                        BROOKESIA_LOGE("Failed to reconfigure decoder rate");
+                    }
+                }
+            }
             trigger_general_event(GeneralEvent::Awake);
-        };
-        // 先发 wake_word(detect) 对齐生产 music_xiaozhi，与本地短提示音并行触发云端响应，再发 start_listening + 开 voice
-        std::string wake_word = BROOKESIA_AGENT_XIAOZHI_WAKE_WORD;
-        if (wake_word.empty()) {
-            auto wake_words = get_wake_words();
-            if (!wake_words.empty()) wake_word = wake_words[0];
-        }
-        if (wake_word.empty()) wake_word = "你好小智";
-        {
-            auto ret = esp_xiaozhi_chat_send_wake_word(chat_handle_, wake_word.c_str());
-            BROOKESIA_CHECK_ESP_ERR_EXECUTE(ret, {}, { BROOKESIA_LOGE("Failed to send wake word"); });
-        }
-        glue_play_chime();
-        int mode = -1;
-        switch (get_chat_mode()) {
-        case ChatMode::HalfDuplex:
-            mode = ESP_XIAOZHI_CHAT_LISTENING_MODE_AUTO_STOP;  // B2: 离散轮次（对齐生产 AutoStop），云端检测语音结束→处理→回 TTS
-            break;
-        case ChatMode::RealTime:
-            mode = ESP_XIAOZHI_CHAT_LISTENING_MODE_REALTIME;
-            break;
-        default:
-            break;
-        }
-        if (mode != -1) {
-            auto ret = esp_xiaozhi_chat_send_start_listening(chat_handle_, mode);
-            BROOKESIA_CHECK_ESP_ERR_EXECUTE(ret, {
-                task_func = [this]()
-                {
-                    BROOKESIA_LOG_TRACE_GUARD_WITH_THIS();
+            // 先发 wake_word(detect) 对齐生产 music_xiaozhi，与本地短提示音并行触发云端响应，再发 start_listening + 开 voice
+            std::string wake_word = BROOKESIA_AGENT_XIAOZHI_WAKE_WORD;
+            if (wake_word.empty()) {
+                auto wake_words = get_wake_words();
+                if (!wake_words.empty()) wake_word = wake_words[0];
+            }
+            if (wake_word.empty()) wake_word = "你好小智";
+            {
+                auto ret = esp_xiaozhi_chat_send_wake_word(chat_handle_, wake_word.c_str());
+                BROOKESIA_CHECK_ESP_ERR_EXECUTE(ret, {}, { BROOKESIA_LOGE("Failed to send wake word"); });
+            }
+            glue_play_chime();
+            if (!is_xiaozhi_started() || chat_handle_ == 0 || !is_xiaozhi_audio_channel_opened()) {
+                BROOKESIA_LOGW("Audio channel closed during chime, skip start_listening");
+                return;
+            }
+            int mode = -1;
+            switch (get_chat_mode()) {
+            case ChatMode::HalfDuplex:
+                mode = ESP_XIAOZHI_CHAT_LISTENING_MODE_AUTO_STOP;  // B2: 离散轮次（对齐生产 AutoStop），云端检测语音结束→处理→回 TTS
+                break;
+            case ChatMode::RealTime:
+                mode = ESP_XIAOZHI_CHAT_LISTENING_MODE_REALTIME;
+                break;
+            default:
+                break;
+            }
+            if (mode != -1) {
+                auto ret = esp_xiaozhi_chat_send_start_listening(chat_handle_, mode);
+                if (ret != ESP_OK) {
+                    BROOKESIA_LOGE("Failed to start listening");
+                    is_xiaozhi_audio_channel_opened_.store(false);
+                    glue_encoder_set_voice(false);
+                    glue_encoder_set_wake(true);
                     trigger_general_event(GeneralEvent::Stopped);
-                };
-                return false;
-            }, {
-                BROOKESIA_LOGE("Failed to start listening");
-            });
-        }
-        glue_encoder_set_voice(true);   // 提示音与信令完成后再开语音上行
+                    return;
+                }
+            }
+            glue_encoder_set_voice(true);   // 提示音与信令完成后再开语音上行
+        };
         break;
     }
     case ESP_XIAOZHI_CHAT_EVENT_AUDIO_CHANNEL_CLOSED:
         BROOKESIA_LOGI("audio channel closed");
+        is_xiaozhi_audio_channel_opened_.store(false);
+        interrupting_speaking_.store(false);
+        glue_encoder_set_tts_speaking(false);
+        glue_encoder_set_voice(false);  // B2 轮次结束：关语音处理
+        glue_encoder_set_wake(true);    // B2 重武装唤醒词（防永久失聪）
         task_func = [this]() {
             BROOKESIA_LOG_TRACE_GUARD_WITH_THIS();
             cancel_interrupt_fallback_task();
@@ -909,11 +956,6 @@ bool XiaoZhi::on_agent_event(int32_t event_id)
                 trigger_general_event(GeneralEvent::Slept);
             }
         };
-        is_xiaozhi_audio_channel_opened_.store(false);
-        interrupting_speaking_.store(false);
-        glue_encoder_set_tts_speaking(false);
-        glue_encoder_set_voice(false);  // B2 轮次结束：关语音处理
-        glue_encoder_set_wake(true);    // B2 重武装唤醒词（防永久失聪）
         break;
     case ESP_XIAOZHI_CHAT_EVENT_AUDIO_DATA_INCOMING:
         BROOKESIA_LOGI("audio data incoming");

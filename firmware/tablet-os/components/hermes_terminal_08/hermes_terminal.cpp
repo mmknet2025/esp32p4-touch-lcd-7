@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <algorithm>
+#include <atomic>
 #include <string>
 
 #include <functional>
@@ -34,6 +35,7 @@
 #include "cJSON.h"
 #include "board.h"
 #include "board_audio.h"
+#include "board_wifi.h"
 #include "esp_heap_caps.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -144,12 +146,27 @@ static void save_hermes_nvs_config(const char *key, const char *session)
 EXT_RAM_BSS_ATTR static char s_result[12288];
 static char *s_history_buf = nullptr;        /* PSRAM 12KB：跨端会话历史独立缓冲，避免与对话 s_result 竞争 */
 static char s_status_note[96] = "就绪 · 1/3";
-static volatile bool s_busy = false;         /* 仅保护对话/语音主任务，不被后台同步锁死 */
-static volatile bool s_sync_busy = false;    /* 独立保护 http_sync_task（拉会话列表/历史/卡片） */
-static volatile bool s_done = false;
-static volatile bool s_last_ok = true;
-static volatile bool s_history_loaded = false;
-static volatile bool s_nvs_save_pending = false;
+static std::atomic<bool> s_busy{false};         /* 仅保护对话/语音主任务，不被后台同步锁死 */
+static std::atomic<bool> s_sync_busy{false};    /* 独立保护 http_sync_task（拉会话列表/历史/卡片） */
+static std::atomic<bool> s_done{false};
+static std::atomic<bool> s_last_ok{true};
+static std::atomic<bool> s_history_loaded{false};
+static std::atomic<bool> s_nvs_save_pending{false};
+
+static void sanitize_token_id(const char *in, char *out, size_t cap)
+{
+    if (!out || cap == 0) return;
+    size_t o = 0;
+    if (in) {
+        for (const unsigned char *p = reinterpret_cast<const unsigned char *>(in); *p && o + 1 < cap; ++p) {
+            if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+                (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' || *p == '.' || *p == ':') {
+                out[o++] = static_cast<char>(*p);
+            }
+        }
+    }
+    out[o] = '\0';
+}
 
 static portMUX_TYPE s_ht_mtx_guard = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t s_ht_mtx = nullptr;
@@ -209,12 +226,12 @@ static BaseType_t spawn_psram_task(TaskFunction_t fn, const char *name, uint32_t
 /* ---- SSE 流式输出状态（受 s_ht_mtx 保护） ---- */
 static char s_stream_tool[128] = "";
 EXT_RAM_BSS_ATTR static char s_stream_acc[12288];
-static volatile size_t s_stream_len = 0;
+static std::atomic<size_t> s_stream_len{0};
 static size_t s_stream_flushed = 0;
-static volatile bool s_stream_dirty = false;
+static std::atomic<bool> s_stream_dirty{false};
 static bool s_stream_ui_started = false;
 static char s_active_run_id[80] = "";
-static volatile bool s_stop_requested = false;
+static std::atomic<bool> s_stop_requested{false};
 
 /* ---- 动态卡片：主机 /cards 下发，改 cards.json 即生效，无需重烧 ---- */
 static constexpr int CMD_CARD_MAX = 6;
@@ -243,24 +260,24 @@ static void ensure_default_cmds(void)
     }
 }
 static int s_cmds_count = CMD_CARD_MAX;
-static volatile bool s_cards_ready = false;
-static volatile bool s_cards_busy = false;
+static std::atomic<bool> s_cards_ready{false};
+static std::atomic<bool> s_cards_busy{false};
 static int64_t s_cards_fetch_ms = 0;
 
 /* ---- 自动化交付箱：cron 真实产出（/briefs），非对话派单 ---- */
 struct JobItem { char id[16]; char name[64]; char schedule[48]; char last_run[24]; char status[16]; bool has_output; };
 EXT_RAM_BSS_ATTR static JobItem s_jobs[6];
 static int s_jobs_count = 0;
-static volatile bool s_jobs_ready = false;
-static volatile bool s_jobs_busy = false;
+static std::atomic<bool> s_jobs_ready{false};
+static std::atomic<bool> s_jobs_busy{false};
 static int64_t s_jobs_fetch_ms = 0;
 static char s_read_title[64];
 static char *s_read_buf = nullptr;          /* PSRAM 48KB，全文阅读 */
-static volatile bool s_read_ready = false;
-static volatile bool s_read_busy = false;
-static volatile bool s_run_busy = false;
+static std::atomic<bool> s_read_ready{false};
+static std::atomic<bool> s_read_busy{false};
+static std::atomic<bool> s_run_busy{false};
 static char s_toast[96];
-static volatile bool s_toast_ready = false;
+static std::atomic<bool> s_toast_ready{false};
 static lv_color_t card_accent(int a)
 {
     (void)a;
@@ -272,9 +289,9 @@ static lv_color_t card_accent(int a)
 #   define CONFIG_HERMES_VOICE_PORT 8643
 #endif
 enum { VOICE_IDLE = 0, VOICE_REC, VOICE_WAIT, VOICE_PLAY };
-static volatile int  s_voice_state = VOICE_IDLE;
-static volatile bool s_voice_stop_rec = false;
-static volatile bool s_voice_ui = false;
+static std::atomic<int>  s_voice_state{VOICE_IDLE};
+static std::atomic<bool> s_voice_stop_rec{false};
+static std::atomic<bool> s_voice_ui{false};
 EXT_RAM_BSS_ATTR static char s_voice_transcript[600];
 static char s_voice_status[96] = "";
 static uint8_t *s_rec_pcm = nullptr;
@@ -289,7 +306,7 @@ struct RoamSessionItem {
 };
 EXT_RAM_BSS_ATTR static RoamSessionItem s_roam_list[4];
 static int s_roam_count = 0;
-static volatile bool s_roam_ready = false;
+static std::atomic<bool> s_roam_ready{false};
 
 /* ---- 中文字体：20px 内置常驻 + 30px 复用板级 LVGL 9.6 兼容 cbin 单例（PSRAM 共享零重复占） ---- */
 static const lv_font_t *s_font_20 = &font_puhui_20_4;
@@ -356,7 +373,8 @@ struct HttpSink {
 static esp_err_t http_event_cb(esp_http_client_event_t *evt)
 {
     auto *sink = static_cast<HttpSink *>(evt->user_data);
-    if (evt->event_id == HTTP_EVENT_ON_DATA && sink && evt->data_len > 0) {
+    if (evt->event_id == HTTP_EVENT_ON_DATA && sink && sink->buf && sink->cap > 0 &&
+        evt->data_len > 0 && sink->len + 1 < sink->cap) {
         size_t room = sink->cap - sink->len - 1;
         size_t n = (size_t)evt->data_len < room ? (size_t)evt->data_len : room;
         if (n > 0) {
@@ -415,7 +433,7 @@ static bool hermes_chat(const char *prompt, char *out, size_t out_len)
 {
     char session_copy[96];
     ht_lock();
-    snprintf(session_copy, sizeof(session_copy), "%s", s_active_session);
+    sanitize_token_id(s_active_session, session_copy, sizeof(session_copy));
     ht_unlock();
 
     char path[160];
@@ -479,7 +497,7 @@ static bool hermes_fetch_latest_assistant(char *out, size_t out_len)
 {
     char session_copy[96];
     ht_lock();
-    snprintf(session_copy, sizeof(session_copy), "%s", s_active_session);
+    sanitize_token_id(s_active_session, session_copy, sizeof(session_copy));
     ht_unlock();
 
     char path[192];
@@ -653,7 +671,7 @@ static bool hermes_chat_stream(const char *prompt, char *out, size_t out_len)
         if (cJSON_IsString(rid) && rid->valuestring && rid->valuestring[0]) {
             ht_lock();
             if (s_active_run_id[0] == '\0') {
-                snprintf(s_active_run_id, sizeof(s_active_run_id), "%s", rid->valuestring);
+                sanitize_token_id(rid->valuestring, s_active_run_id, sizeof(s_active_run_id));
             }
             ht_unlock();
         }
@@ -820,7 +838,6 @@ static void http_chat_task(void *arg)
     free(prompt);
     s_last_ok = ok;
     s_done = true;
-    s_busy = false;
     board_psram_task_exit();
 }
 
@@ -849,7 +866,7 @@ static int bridge_http(const char *path, esp_http_client_method_t method,
     if (!cli) return -1;
     char session_copy[96];
     ht_lock();
-    snprintf(session_copy, sizeof(session_copy), "%s", s_active_session);
+    sanitize_token_id(s_active_session, session_copy, sizeof(session_copy));
     ht_unlock();
     esp_http_client_set_header(cli, "X-Hermes-Session", session_copy);
     esp_http_client_set_header(cli, "X-No-TTS", "1");   /* 派单模式：不合成不播报 */
@@ -946,7 +963,7 @@ static int stream_connect()
     }
     char session_copy[96];
     ht_lock();
-    snprintf(session_copy, sizeof(session_copy), "%s", s_active_session);
+    sanitize_token_id(s_active_session, session_copy, sizeof(session_copy));
     ht_unlock();
     char hdr[340];
     int hl = snprintf(hdr, sizeof(hdr),
@@ -1326,7 +1343,6 @@ static void voice_task(void *)
     s_voice_state = VOICE_IDLE;
     s_last_ok = ok;
     s_done = true;
-    s_busy = false;
     board_psram_task_exit();
 }
 
@@ -1430,7 +1446,7 @@ static void http_read_task(void *arg)
     char job_name[64] = "";
     ht_lock();
     if (idx >= 0 && idx < s_jobs_count) {
-        snprintf(job_id, sizeof(job_id), "%s", s_jobs[idx].id);
+        sanitize_token_id(s_jobs[idx].id, job_id, sizeof(job_id));
         snprintf(job_name, sizeof(job_name), "%s", s_jobs[idx].name);
     }
     ht_unlock();
@@ -1438,24 +1454,30 @@ static void http_read_task(void *arg)
     bool loaded = false;
     int st = -1;
     if (job_id[0]) {
-        if (!s_read_buf) {
-            s_read_buf = (char *)heap_caps_malloc(49152, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        }
-        if (s_read_buf) {
+        char *tmp_buf = (char *)heap_caps_malloc(49152, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (tmp_buf) {
             char path[48];
             snprintf(path, sizeof(path), "/briefs/%.12s", job_id);
-            st = bridge_http(path, HTTP_METHOD_GET, nullptr, 0, nullptr, s_read_buf, 49152);
+            st = bridge_http(path, HTTP_METHOD_GET, nullptr, 0, nullptr, tmp_buf, 49152);
             if (st == 200) {
-                cJSON *root = cJSON_Parse(s_read_buf);
+                cJSON *root = cJSON_Parse(tmp_buf);
                 cJSON *c = root ? cJSON_GetObjectItem(root, "content") : nullptr;
                 if (cJSON_IsString(c)) {
-                    utf8_copy_safe(s_read_title, sizeof(s_read_title), job_name);
-                    utf8_copy_safe(s_read_buf, 49152, c->valuestring);
-                    s_read_ready = true;
-                    loaded = true;
+                    ht_lock();
+                    if (!s_read_buf) {
+                        s_read_buf = (char *)heap_caps_malloc(49152, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                    }
+                    if (s_read_buf) {
+                        utf8_copy_safe(s_read_title, sizeof(s_read_title), job_name);
+                        utf8_copy_safe(s_read_buf, 49152, c->valuestring);
+                        s_read_ready = true;
+                        loaded = true;
+                    }
+                    ht_unlock();
                 }
                 if (root) cJSON_Delete(root);
             }
+            heap_caps_free(tmp_buf);
         }
     }
     if (!loaded) {
@@ -1479,7 +1501,7 @@ static void http_run_task(void *arg)
     char job_name[64] = "";
     ht_lock();
     if (idx >= 0 && idx < s_jobs_count) {
-        snprintf(job_id, sizeof(job_id), "%s", s_jobs[idx].id);
+        sanitize_token_id(s_jobs[idx].id, job_id, sizeof(job_id));
         snprintf(job_name, sizeof(job_name), "%s", s_jobs[idx].name);
     }
     ht_unlock();
@@ -1714,17 +1736,21 @@ public:
 
     bool show(void)
     {
-        running_ = true;
+        running_.store(true, std::memory_order_release);
         if (!root_) {
-            return run();
+            bool ok = run();
+            if (!ok) running_.store(false, std::memory_order_release);
+            return ok;
         }
         lv_obj_remove_flag(root_, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(root_);
+        visible_.store(true, std::memory_order_release);
         return resume();
     }
 
     void hide(bool is_close = false)
     {
+        visible_.store(false, std::memory_order_release);
         if (s_voice_state == VOICE_REC) {
             s_voice_stop_rec = true;
         }
@@ -1738,7 +1764,7 @@ public:
             lv_obj_add_flag(root_, LV_OBJ_FLAG_HIDDEN);
         }
         if (is_close) {
-            running_ = false;
+            running_.store(false, std::memory_order_release);
             if (on_close_cb_) on_close_cb_();
         } else {
             if (on_min_cb_) on_min_cb_();
@@ -1748,12 +1774,12 @@ public:
 
     bool isVisible(void) const
     {
-        return root_ && !lv_obj_has_flag(root_, LV_OBJ_FLAG_HIDDEN);
+        return visible_.load(std::memory_order_acquire);
     }
 
     bool isRunning(void) const
     {
-        return running_;
+        return running_.load(std::memory_order_acquire);
     }
 
     void setOnCloseCallback(std::function<void()> cb)
@@ -1990,7 +2016,8 @@ private:
     int       ui_vol_              = 75;
 
     lv_timer_t *poll_       = nullptr;
-    bool running_           = false;
+    std::atomic<bool> running_{false};
+    std::atomic<bool> visible_{false};
     std::function<void()> on_min_cb_;
     std::function<void()> on_open_music_cb_;
 
@@ -2191,9 +2218,18 @@ void HermesTerminal::startJobRun(int idx)
 
 void HermesTerminal::openReadModal()
 {
-    if (!read_modal_ || !read_ta_ || !read_label_ || !s_read_buf) return;
-    if (read_title_) lv_label_set_text(read_title_, s_read_title);
-    lv_label_set_text(read_label_, s_read_buf);
+    if (!read_modal_ || !read_ta_ || !read_label_) return;
+    char title_copy[64] = "";
+    char *text_copy = (char *)heap_caps_malloc(49152, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!text_copy) return;
+    text_copy[0] = '\0';
+    ht_lock();
+    utf8_copy_safe(title_copy, sizeof(title_copy), s_read_title);
+    if (s_read_buf) utf8_copy_safe(text_copy, 49152, s_read_buf);
+    ht_unlock();
+    if (read_title_) lv_label_set_text(read_title_, title_copy);
+    lv_label_set_text(read_label_, text_copy);
+    heap_caps_free(text_copy);
     lv_obj_scroll_to_y(read_ta_, 0, LV_ANIM_OFF);
     lv_obj_remove_flag(read_modal_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(read_modal_);
@@ -2404,8 +2440,7 @@ void HermesTerminal::updateClockAndWifi(bool force_wifi)
         }
     }
     if (force_wifi && wifi_badge_ && wifi_icon_ && wifi_dot_) {
-        wifi_ap_record_t ap = {};
-        bool ok = (esp_wifi_sta_get_ap_info(&ap) == ESP_OK);
+        bool ok = board_wifi_service_is_connected();
         lv_color_t dot_c = ok ? COL_EMERALD : COL_CORAL;
         lv_obj_set_style_bg_color(wifi_badge_, COL_WHITE, 0);
         lv_obj_set_style_bg_opa(wifi_badge_, 175, 0);
@@ -2635,7 +2670,9 @@ void HermesTerminal::closeFuncModal()
 
 bool HermesTerminal::run(void)
 {
-    load_hermes_nvs_config();
+    if (!s_nvs_loaded) {
+        ESP_LOGW("hermes_term", "Hermes NVS config not preloaded on internal stack; using defaults");
+    }
     ensure_default_cmds();
     ensure_fonts();
     const lv_font_t *f20 = s_font_20;
@@ -3508,7 +3545,6 @@ bool HermesTerminal::run(void)
         rssi_tick++;
         bool check_wifi = (!s_busy && !s_sync_busy && s_voice_state == VOICE_IDLE && (rssi_tick % 80) == 0);
         if (check_wifi) {
-            ensure_wifi_low_latency();
             self->updateClockAndWifi(true);
         } else if ((rssi_tick % 8) == 0) {
             self->updateClockAndWifi(false);
@@ -3607,7 +3643,7 @@ bool HermesTerminal::run(void)
         if (s_voice_state == VOICE_REC) {
             self->updatePttVisual(1);
             if (self->status_dot_) lv_obj_set_style_bg_color(self->status_dot_, COL_EMERALD, 0);
-        } else if (s_busy) {
+        } else if (s_busy && !s_done) {
             self->updatePttVisual(2);
             if (self->status_dot_) lv_obj_set_style_bg_color(self->status_dot_, COL_CORAL, 0);
         } else if (self->ptt_done_until_ms_ > 0 && now_ms < self->ptt_done_until_ms_) {
@@ -3676,6 +3712,7 @@ bool HermesTerminal::run(void)
         if (!s_done) return;
         s_done = false;
         bool ok = s_last_ok;
+        s_busy = false;
         char note_copy[96];
         char *final_res = (char *)heap_caps_malloc(sizeof(s_result), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         ht_lock();
@@ -3746,6 +3783,7 @@ bool HermesTerminal::run(void)
         }
     }
 
+    visible_.store(true, std::memory_order_release);
     return true;
 }
 

@@ -13,7 +13,7 @@
 |    左侧栏(点桌面空白收回)、顶部控制中心(Wi-Fi/亮度/音量/硬件遥测)、     |
 |    右下角紧凑音乐小卡(带 PSRAM 专辑封面同步)、底部小智语音胶囊          |
 |  - hermes_terminal_08: 三栏玻璃座舱 (会话/指令/自动) + 流式 SSE/PTT     |
-|  - music_player_08: 本地/网路/电台/功能 + 硬件 JPEG 封面 + 语音避让     |
+|  - music_player_08: 3-Tab (本地/网络/功能) + QQ 320k 单源 + 硬件 JPEG + 语音避让 |
 |  - glass_ime_08: 1040px 共享全拼/英文/数符浮层输入法 + 缺字过滤         |
 |  - fb_server: 16KB PSRAM 栈按需帧缓冲 HTTP 截屏服务 (:8080/fb.raw)      |
 +-------------------------------------------------------------------------+
@@ -42,7 +42,7 @@
 | `firmware/tablet-os/` | **现役主固件工程 (`v0.8.0`)** | 独立自包含 CMake 工程，含 `main/`、`components/`、`patches/`、`partitions.csv`、`sdkconfig.defaults` |
 | `firmware/lvgl-starter/` | 点屏诊断基线 | 最小 LVGL 9 触摸验证工程（IDF v5.5） |
 | `firmware/colorbar/` | 显示层隔离基线 | 纯 `esp_lcd` 色条验证工程（不碰触摸） |
-| `scripts/build.sh` | **主编译脚本** | 激活 IDF v6.1.1 → 自动 `patch-deps.sh` → 编译 `p4-tablet-os.bin` → 密钥 0 命中扫描 |
+| `scripts/build.sh` | **主编译脚本** | 激活 IDF v6.1.1 → 自动 `patch-deps.sh` → 编译 `p4-tablet-os.bin` → 正则与 `.env` 密钥 0 命中扫描 |
 | `scripts/flash.sh` | **主烧录脚本** | 2,000,000 bps 仅刷 `0x200000` app 槽（保留 NVS / SPIFFS / 词典分区） |
 | `scripts/monitor.sh` | **无复位串口监控** | `2,000,000` bps (`dtr=False, rts=False`) 实时日志采集 |
 | `scripts/capture-screen.py` | **实机帧缓冲抓图** | 请求 `:8080/fb.raw` 转正横屏 `1280×720` PNG + 右上角 2× 放大图 |
@@ -70,8 +70,8 @@
 
 1. **内部 DMA 内存红线**：`BOARD_DISPLAY_LVGL_BUFFER_HEIGHT=20`（在 `firmware/tablet-os/CMakeLists.txt` 钉死），确保 `esp-aes` TLS 描述符与 Wi-Fi/I2S 稳态余量充足（实测稳态 `internal DMA free >= 70 KB, largest >= 60 KB`；最低红线 `free >= 60 KB / largest >= 32 KB`）。
 2. **PSRAM 栈与 Flash 隔离**：LVGL 与 `fb_server` 任务均使用 PSRAM 栈，严禁在 LVGL 回调或 PSRAM 栈任务中直接读写 Flash / NVS。
-3. **密钥零进包**：`API_SERVER_KEY` / `DASHSCOPE_API_KEY` 仅存主机 `~/.hermes/.env`，由 `build.sh` 编译后自动正则扫描确保 0 命中。
-4. **三处上游补丁自动化**：由 `scripts/patch-deps.sh` 在每次 `build.sh` 前幂等应用（触摸 I2C `50ms` 超时、I2S TX DMA 描述符 `6→12`、`agent_manager` 动态采样率补丁）。
+3. **密钥零进包**：`API_SERVER_KEY` / `DASHSCOPE_API_KEY` 仅存主机 `~/.hermes/.env`，由 `build.sh` 编译后自动执行 3 类正则模式 + `~/.hermes/.env` 真实密钥值扫描，确保 0 命中。
+4. **5 处上游补丁自动化**：由 `scripts/patch-deps.sh` 在每次 `build.sh` 前幂等应用（`0001` `agent_manager` 采样率重配 v2、`0004` `esp-audio-player` `PAUSE→STOP→IDLE`、触摸 I2C `50ms` 超时、I2S TX DMA 描述符 `6→12`，以及 IDF v6.1.1 `ppa_srm.c` 12×128-bit FIFO 边界 `<` → `<=` 修复 `espressif/esp-idf#19462`）。
 
 ---
 

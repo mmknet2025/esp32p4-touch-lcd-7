@@ -20,6 +20,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#define IME_PSRAM_BSS EXT_RAM_BSS_ATTR
+#else
+#define IME_PSRAM_BSS
+#endif
 #ifdef ___DEBUG_PERF___
 #include <cutils/log.h>
 #endif
@@ -1829,8 +1835,10 @@ int UserDict::get_sync_lemmas_in_utf16le_string_from_beginning(
     uint16 *wrd = get_lemma_word(offset);
     int score = _get_lemma_score(wrd, spl, nchar);
 
-    static char score_temp[32], *pscore_temp = score_temp;
-    static char16 temp[256], *ptemp = temp;
+    static IME_PSRAM_BSS char score_temp[32];
+    char *pscore_temp = score_temp;
+    static IME_PSRAM_BSS char16 temp[256];
+    char16 *ptemp = temp;
 
     pscore_temp = score_temp;
     ptemp = temp;

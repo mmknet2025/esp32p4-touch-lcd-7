@@ -1,16 +1,21 @@
 --- a/managed_components/espressif__brookesia_agent_manager/include/brookesia/agent_manager/base.hpp
 +++ b/managed_components/espressif__brookesia_agent_manager/include/brookesia/agent_manager/base.hpp
-@@ -117,6 +117,14 @@
+@@ -117,6 +117,19 @@
      }
  
  protected:
 +    // TTS decoder 动态速率：按云端协商采样率重配（上行 encoder 不变）；agent_xiaozhi AUDIO_CHANNEL_OPENED 调用
 +    bool reconfigure_decoder_rate(uint32_t rate)
 +    {
-+        if (audio_config_.decoder.general.sample_rate == rate) return true;
++        if (is_decoder_started() && audio_config_.decoder.general.sample_rate == rate) return true;
++        uint32_t prev_rate = audio_config_.decoder.general.sample_rate;
 +        audio_config_.decoder.general.sample_rate = rate;
 +        stop_audio_decoder();
-+        return start_audio_decoder();
++        if (!start_audio_decoder()) {
++            audio_config_.decoder.general.sample_rate = prev_rate;
++            return false;
++        }
++        return true;
 +    }
      /**
       * @brief Construct an agent base with metadata, audio settings, and service dependencies.

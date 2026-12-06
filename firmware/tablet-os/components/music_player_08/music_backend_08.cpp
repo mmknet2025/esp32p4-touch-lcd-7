@@ -130,6 +130,7 @@ static std::string sanitize_filename(const std::string &raw, size_t max_bytes = 
             prev_sp = false;
         }
     }
+    while (!s.empty() && (s.front() == ' ' || s.front() == '.')) s.erase(s.begin());
     while (!s.empty() && (s.back() == ' ' || s.back() == '.')) s.pop_back();
     if (s.empty()) s = "track";
     if (s.size() > max_bytes) {
@@ -221,193 +222,27 @@ static void ensure_wifi_fast()
     esp_wifi_set_ps(WIFI_PS_NONE);
 }
 
-/* -------------------------------------------------------------------------- */
-/* 10 套实测直连 MP3 国内 FM 音乐广播（平板直连，零主机依赖）                   */
-/* 统一走 HTTP：qtfm/qingting 的 HTTPS 在 ESP32 mbedtls 握手失败(-0x0001)，     */
-/* 证书可验但协商不过；HTTP 直连流实测全通，故绕开 TLS。                        */
-/* -------------------------------------------------------------------------- */
-static const struct {
-    const char *id;
-    const char *name;
-    const char *sub;
-    const char *url;
-} BUILTIN_RADIOS[] = {
-    {"js_classic", "江苏经典流行音乐",       "FM 97.5 · 直连 MP3",  "http://lhttp-hw.qtfm.cn/live/4938/64k.mp3"},
-    {"sh_101",     "上海动感 101",           "FM 101.7 · 直连 MP3", "http://lhttp-hw.qtfm.cn/live/274/64k.mp3"},
-    {"gd_music",   "广东音乐之声",           "FM 99.3 · 直连 MP3",  "http://lhttp-hw.qtfm.cn/live/1260/64k.mp3"},
-    {"sh_classic", "上海经典音乐广播",       "FM 94.7 · 直连 MP3",  "http://lhttp-hw.qtfm.cn/live/267/64k.mp3"},
-    {"sh_love",    "上海音乐广播",           "FM 103.7 · 直连 MP3", "http://lhttp.qingting.fm/live/273/64k.mp3"},
-    {"hn_mango",   "湖南音乐之声 · 芒果台",   "FM 89.3 · 直连 MP3",  "http://lhttp-hw.qtfm.cn/live/4979/64k.mp3"},
-    {"hj_music",   "怀集音乐之声",           "FM 98.0 · 直连 MP3",  "http://lhttp.qingting.fm/live/4804/64k.mp3"},
-    {"ln_classic", "辽宁经典流行音乐",       "FM 95.9 · 直连 MP3",  "http://lhttp.qingting.fm/live/20021/64k.mp3"},
-    {"dl_music",   "大连音乐广播 DLR-5",     "FM 106.7 · 直连 MP3", "http://lhttp.qingting.fm/live/1084/64k.mp3"},
-    {"sx_1055",    "陕西好听 1055 经典金曲", "FM 105.5 · 直连 MP3", "http://lhttp-hw.qtfm.cn/live/4885/64k.mp3"},
-};
-
-static constexpr size_t RADIO_RING_CAP = 131072;
-static constexpr size_t RADIO_HDR_CAP  = 2048;    /* >= 2 * BUFSIZ，确保 is_mp3() 探测及回 seek 全落头缓存内 */
-
-struct PsramRadioStream {
-    SemaphoreHandle_t lock = nullptr;
-    SemaphoreHandle_t rd_sem = nullptr;
-    SemaphoreHandle_t wr_sem = nullptr;
-    uint8_t *ring = nullptr;
-    uint8_t hdr_cache[RADIO_HDR_CAP] = {};
-    size_t hdr_len = 0;
-    size_t head = 0;
-    size_t tail = 0;
-    size_t used = 0;
-    uint64_t logical_pos = 0;
-    bool eof = false;
-    bool aborted = false;
-    int ref_count = 1;
-};
-
-static PsramRadioStream *radio_stream_create()
+static esp_err_t http_open_with_redirects(esp_http_client_handle_t cli, int64_t *out_clen, int *out_status, int max_hops = 4)
 {
-    auto *st = new (std::nothrow) PsramRadioStream();
-    if (!st) return nullptr;
-    st->ring = (uint8_t *)heap_caps_malloc(RADIO_RING_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!st->ring) { delete st; return nullptr; }
-    st->lock = xSemaphoreCreateMutex();
-    st->rd_sem = xSemaphoreCreateBinary();
-    st->wr_sem = xSemaphoreCreateBinary();
-    if (!st->lock || !st->rd_sem || !st->wr_sem) {
-        if (st->lock) vSemaphoreDelete(st->lock);
-        if (st->rd_sem) vSemaphoreDelete(st->rd_sem);
-        if (st->wr_sem) vSemaphoreDelete(st->wr_sem);
-        heap_caps_free(st->ring);
-        delete st;
-        return nullptr;
-    }
-    return st;
-}
-
-static void radio_stream_addref(PsramRadioStream *st)
-{
-    if (!st) return;
-    xSemaphoreTake(st->lock, portMAX_DELAY);
-    st->ref_count++;
-    xSemaphoreGive(st->lock);
-}
-
-static void radio_stream_release(PsramRadioStream *st)
-{
-    if (!st) return;
-    xSemaphoreTake(st->lock, portMAX_DELAY);
-    int left = --st->ref_count;
-    xSemaphoreGive(st->lock);
-    if (left <= 0) {
-        if (st->ring) heap_caps_free(st->ring);
-        if (st->rd_sem) vSemaphoreDelete(st->rd_sem);
-        if (st->wr_sem) vSemaphoreDelete(st->wr_sem);
-        if (st->lock) vSemaphoreDelete(st->lock);
-        delete st;
-    }
-}
-
-static void radio_stream_abort(PsramRadioStream *st)
-{
-    if (!st) return;
-    xSemaphoreTake(st->lock, portMAX_DELAY);
-    st->aborted = true;
-    xSemaphoreGive(st->lock);
-    xSemaphoreGive(st->rd_sem);
-    xSemaphoreGive(st->wr_sem);
-}
-
-static bool radio_stream_push(PsramRadioStream *st, const uint8_t *data, size_t len)
-{
-    size_t off = 0;
-    while (off < len) {
-        xSemaphoreTake(st->lock, portMAX_DELAY);
-        if (st->aborted) { xSemaphoreGive(st->lock); return false; }
-        if (st->hdr_len < RADIO_HDR_CAP) {
-            size_t take = std::min(len - off, RADIO_HDR_CAP - st->hdr_len);
-            memcpy(st->hdr_cache + st->hdr_len, data + off, take);
-            st->hdr_len += take;
-            off += take;
-            xSemaphoreGive(st->lock);
-            xSemaphoreGive(st->rd_sem);
+    for (int hop = 0; hop < max_hops; ++hop) {
+        esp_err_t err = esp_http_client_open(cli, 0);
+        if (err != ESP_OK) return err;
+        int64_t clen = esp_http_client_fetch_headers(cli);
+        int st = esp_http_client_get_status_code(cli);
+        if (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) {
+            if (esp_http_client_set_redirection(cli) != ESP_OK) {
+                if (out_clen) *out_clen = clen;
+                if (out_status) *out_status = st;
+                return ESP_OK;
+            }
+            esp_http_client_close(cli);
             continue;
         }
-        size_t free_sp = RADIO_RING_CAP - st->used;
-        if (free_sp > 0) {
-            size_t chunk = std::min(len - off, free_sp);
-            size_t first = std::min(chunk, RADIO_RING_CAP - st->head);
-            memcpy(st->ring + st->head, data + off, first);
-            if (chunk > first) memcpy(st->ring, data + off + first, chunk - first);
-            st->head = (st->head + chunk) % RADIO_RING_CAP;
-            st->used += chunk;
-            off += chunk;
-            xSemaphoreGive(st->lock);
-            xSemaphoreGive(st->rd_sem);
-        } else {
-            xSemaphoreGive(st->lock);
-            xSemaphoreTake(st->wr_sem, pdMS_TO_TICKS(50));
-        }
+        if (out_clen) *out_clen = clen;
+        if (out_status) *out_status = st;
+        return ESP_OK;
     }
-    return true;
-}
-
-static int radio_readfn(void *cookie, char *dst, int n)
-{
-    auto *st = static_cast<PsramRadioStream *>(cookie);
-    if (!st || n <= 0) return 0;
-    while (true) {
-        xSemaphoreTake(st->lock, portMAX_DELAY);
-        if (st->aborted) { xSemaphoreGive(st->lock); return 0; }
-        if (st->logical_pos < st->hdr_len) {
-            size_t take = std::min((size_t)n, st->hdr_len - (size_t)st->logical_pos);
-            memcpy(dst, st->hdr_cache + st->logical_pos, take);
-            st->logical_pos += take;
-            xSemaphoreGive(st->lock);
-            return (int)take;
-        }
-        if (st->used > 0) {
-            size_t take = std::min((size_t)n, st->used);
-            size_t first = std::min(take, RADIO_RING_CAP - st->tail);
-            memcpy(dst, st->ring + st->tail, first);
-            if (take > first) memcpy(dst + first, st->ring, take - first);
-            st->tail = (st->tail + take) % RADIO_RING_CAP;
-            st->used -= take;
-            st->logical_pos += take;
-            xSemaphoreGive(st->lock);
-            xSemaphoreGive(st->wr_sem);
-            return (int)take;
-        }
-        if (st->eof) { xSemaphoreGive(st->lock); return 0; }
-        xSemaphoreGive(st->lock);
-        xSemaphoreTake(st->rd_sem, pdMS_TO_TICKS(100));
-    }
-}
-
-static fpos_t radio_seekfn(void *cookie, fpos_t off, int whence)
-{
-    auto *st = static_cast<PsramRadioStream *>(cookie);
-    if (!st) return (fpos_t)-1;
-    xSemaphoreTake(st->lock, portMAX_DELAY);
-    if (whence == SEEK_CUR && off == 0) {
-        fpos_t cur = (fpos_t)st->logical_pos;
-        xSemaphoreGive(st->lock);
-        return cur;
-    }
-    if (whence == SEEK_SET && off >= 0 && (size_t)off <= st->hdr_len && st->logical_pos <= st->hdr_len) {
-        st->logical_pos = (uint64_t)off;
-        xSemaphoreGive(st->lock);
-        return off;
-    }
-    xSemaphoreGive(st->lock);
-    errno = ESPIPE;
-    return (fpos_t)-1;
-}
-
-static int radio_closefn(void *cookie)
-{
-    auto *st = static_cast<PsramRadioStream *>(cookie);
-    radio_stream_abort(st);
-    radio_stream_release(st);
-    return 0;
+    return ESP_FAIL;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -421,7 +256,6 @@ static bool s_adv_exit = false;
 
 static std::vector<LocalTrack> s_local;
 static std::vector<NetTrack> s_net;
-static std::vector<RadioStation> s_radios;
 
 static SourceKind s_src_kind = SourceKind::NONE;
 static PlayMode s_play_mode = PlayMode::SEQ;
@@ -434,13 +268,13 @@ static bool s_voice_suspended_music = false;
 static bool s_was_playing_before_voice = false;
 static bool s_xz_paused_music = false;
 static bool s_was_playing_before_xz = false;
+static std::atomic<bool> s_voice_ducking_enabled{true};
 
 static std::string s_now_title;
 static std::string s_now_artist;
 static std::string s_now_badge;
 static int s_active_local_idx = -1;
 static int s_active_net_idx = -1;
-static std::string s_active_radio_id;
 static uint32_t s_est_total_ms = 0;
 static int s_volume = 75;
 static int s_brightness = 70;
@@ -458,7 +292,7 @@ static int64_t s_dl_done_us = 0;
 static std::string s_dl_error;
 static bool s_xz_triggered_dl = false;
 /* 回合级锁存：本轮 Awake 会话内是否命中过「播控/点歌类」MCP。
-   只由 mcp_search_and_download / mcp_play_local / mcp_play_radio / mcp_control 置位；
+   只由 mcp_search_and_download / mcp_play_local / mcp_control 置位；
    list_local 等纯查询不置位（否则「有哪些歌→要播哪一首」的多轮会被 Sleep 掐断）。
    只在 onXiaozhiTurnFinished()（Slept）清零，禁止轮内/捷径提前清零。 */
 /* 原子：hal_glue 的 Stop 钩子在服务同步调用链上无锁置位，严禁拿 s_mtx */
@@ -467,7 +301,6 @@ static std::atomic<bool> s_music_action_this_turn{false};
 enum class PendingXzAction {
     NONE = 0,
     DL_NET_TRACK,
-    PLAY_RADIO,
     PLAY_LOCAL,
     CTRL_NEXT,
     CTRL_PREV,
@@ -484,7 +317,6 @@ static volatile bool s_voice_stop_req = false;
 
 static uint32_t s_local_rev = 0;
 static uint32_t s_net_rev = 0;
-static uint32_t s_radio_rev = 0;
 static bool s_search_busy = false;
 static std::string s_search_status;
 
@@ -493,21 +325,19 @@ static std::string s_toast_msg;
 static bool s_toast_ok = true;
 static bool s_req_open_search = false;
 
-static PsramRadioStream *s_cur_radio_stream = nullptr;
 static uint32_t s_stream_gen = 0;
 /* 最近一次「真正进入 Playing」时的代际号。Idle 回调靠它判断本条 Idle 属于哪一代，
    防止切歌/停止后旧曲 Idle 延迟到达、误驱动新曲再 auto-next（多播一首）。 */
 static uint32_t s_play_gen = 0;
 static TaskHandle_t s_dl_task_handle = nullptr;
-static TaskHandle_t s_radio_task_handle = nullptr;
 static std::atomic<uint32_t> s_ui_ticks{0};
 static std::atomic<bool> s_ui_visible{false};
 
 /* -------------------------------------------------------------------------- */
-/* 动态专辑封面双缓冲 PSRAM 状态（不跨开关释放，杜绝 LVGL 悬空指针）            */
+/* 动态专辑封面三缓冲 PSRAM 状态（不跨开关释放，防写覆读/LVGL 撕裂）           */
 /* -------------------------------------------------------------------------- */
 static constexpr size_t COVER_BUF_BYTES = (size_t)COVER_W * (size_t)COVER_H * 2;
-static uint8_t *s_cover_buf[2] = {nullptr, nullptr};
+static uint8_t *s_cover_buf[3] = {nullptr, nullptr, nullptr};
 static int s_cover_active_slot = 0;
 static bool s_cover_has_art = false;
 static uint32_t s_cover_rev = 0;
@@ -525,7 +355,7 @@ static TaskHandle_t s_cover_task_handle = nullptr;
 static bool ensure_cover_buffers()
 {
     size_t alloc_bytes = (COVER_BUF_BYTES + 63U) & ~63U;
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
         if (!s_cover_buf[i]) {
             s_cover_buf[i] = (uint8_t *)heap_caps_aligned_alloc(
                 64, alloc_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -582,11 +412,6 @@ static void sync_global_now_playing_locked()
 static void abort_active_streams_locked()
 {
     s_stream_gen++;
-    if (s_cur_radio_stream) {
-        radio_stream_abort(s_cur_radio_stream);
-        radio_stream_release(s_cur_radio_stream);
-        s_cur_radio_stream = nullptr;
-    }
 }
 
 static void ensure_sd_music_dir()
@@ -612,9 +437,8 @@ static bool play_local_internal(int idx, const std::string &album_mid_hint, bool
 
 static void background_monitor_task(void *)
 {
-    /* 在独立后台任务栈上执行首次 TF 卡曲库扫描与电台加载，彻底避免占用 LVGL 主线程栈 */
-    rescanLocal();
-    loadRadios();
+    /* 在独立后台任务栈上执行首次 TF 卡曲库扫描，彻底避免占用 LVGL 主线程栈（PSRAM 栈禁读 Flash /spiffs） */
+    rescanLocal(false);
 
     while (!s_adv_exit) {
         bool woken = (xSemaphoreTake(s_adv_sem, pdMS_TO_TICKS(1000)) == pdTRUE);
@@ -722,7 +546,7 @@ static void background_monitor_task(void *)
         s_adv_task = nullptr;
     }
     xSemaphoreGive(s_mtx);
-    vTaskDelete(nullptr);
+    board_psram_task_exit();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -760,17 +584,11 @@ static void resume_music_after_voice(bool force_skip = false)
 {
     if (!s_mtx) return;
     bool should_resume = false;
-    SourceKind kind = SourceKind::NONE;
-    std::string radio_id;
-    int local_idx = -1;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     if (!s_voice_suspended_music) { xSemaphoreGive(s_mtx); return; }
     s_voice_suspended_music = false;
     should_resume = s_service_ready && s_was_playing_before_voice && !force_skip;
     s_was_playing_before_voice = false;
-    kind = s_src_kind;
-    radio_id = s_active_radio_id;
-    local_idx = s_active_local_idx;
     if (should_resume) {
         /* 提前置回播放态，使 sync_global_now_playing_locked 同步告知 music_xz 开启严格唤醒滤波 */
         s_playing = true;
@@ -818,14 +636,13 @@ static int direct_https_get(const std::string &url, std::string &out_resp, int t
 
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (!cli) return -1;
-    esp_err_t err = esp_http_client_open(cli, 0);
+    int status = -1;
+    esp_err_t err = http_open_with_redirects(cli, nullptr, &status);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "HTTPS open failed (%s): %s", url.c_str(), esp_err_to_name(err));
         esp_http_client_cleanup(cli);
         return -1;
     }
-    esp_http_client_fetch_headers(cli);
-    int status = esp_http_client_get_status_code(cli);
     bool read_err = false;
     char *chunk = (char *)heap_caps_malloc(2048, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (chunk) {
@@ -998,13 +815,13 @@ static bool http_download_binary(const std::string &url, uint8_t **out_buf, size
 
     esp_http_client_handle_t cli = esp_http_client_init(&cfg);
     if (!cli) return false;
-    if (esp_http_client_open(cli, 0) != ESP_OK) {
+    int64_t clen = 0;
+    int status = -1;
+    if (http_open_with_redirects(cli, &clen, &status) != ESP_OK) {
         esp_http_client_cleanup(cli);
         return false;
     }
-    int64_t clen = esp_http_client_fetch_headers(cli);
-    int status = esp_http_client_get_status_code(cli);
-    if (status != 200 || (clen > 0 && (size_t)clen > max_bytes)) {
+    if ((status != 200 && status != 206) || (clen > 0 && (size_t)clen > max_bytes)) {
         esp_http_client_close(cli);
         esp_http_client_cleanup(cli);
         return false;
@@ -1172,7 +989,7 @@ static void cover_worker_task(void *)
 
         xSemaphoreTake(s_mtx, portMAX_DELAY);
         bool stale = (gen != s_cover_req_gen || s_cover_exit || !s_service_ready);
-        int write_slot = 1 - s_cover_active_slot;
+        int write_slot = (s_cover_active_slot + 1) % 3;
         xSemaphoreGive(s_mtx);
 
         bool decoded_ok = false;
@@ -1320,7 +1137,13 @@ void rescanLocal(bool allow_spiffs)
             if (s_local[i].path == cur_path) { s_active_local_idx = i; break; }
         }
     }
-    for (auto &nt : s_net) nt.saved_local = file_exists_on_sd(nt.filename);
+    for (auto &nt : s_net) {
+        bool found_sd = false;
+        for (const auto &lt : s_local) {
+            if (lt.on_sd && lt.filename == nt.filename) { found_sd = true; break; }
+        }
+        nt.saved_local = found_sd;
+    }
     s_local_rev++;
     s_net_rev++;
     xSemaphoreGive(s_mtx);
@@ -1371,70 +1194,10 @@ bool deleteLocalTrack(int idx)
 }
 
 /* -------------------------------------------------------------------------- */
-/* 加载 10 套直连 MP3 电台（优先读 /sdcard/music/radios.json，回退内置列表）     */
-/* -------------------------------------------------------------------------- */
-void loadRadios()
-{
-    std::vector<RadioStation> list;
-    if (board_sdcard_is_mounted()) {
-        std::string rpath = std::string(MUSIC_DIR_SD) + "/radios.json";
-        FILE *fp = fopen(rpath.c_str(), "rb");
-        if (fp) {
-            fseek(fp, 0, SEEK_END);
-            long sz = ftell(fp);
-            fseek(fp, 0, SEEK_SET);
-            if (sz > 10 && sz < 32768) {
-                std::string buf((size_t)sz, '\0');
-                fread(buf.data(), 1, (size_t)sz, fp);
-                cJSON *root = cJSON_Parse(buf.c_str());
-                cJSON *arr = cJSON_IsArray(root) ? root : (root ? cJSON_GetObjectItem(root, "radios") : nullptr);
-                if (cJSON_IsArray(arr)) {
-                    int n = cJSON_GetArraySize(arr);
-                    for (int i = 0; i < n && i < 30; ++i) {
-                        cJSON *it = cJSON_GetArrayItem(arr, i);
-                        cJSON *jid = cJSON_GetObjectItem(it, "id");
-                        cJSON *jnm = cJSON_GetObjectItem(it, "name");
-                        cJSON *jsb = cJSON_GetObjectItem(it, "sub");
-                        cJSON *jur = cJSON_GetObjectItem(it, "url");
-                        if (cJSON_IsString(jnm) && cJSON_IsString(jur)) {
-                            RadioStation r;
-                            r.id = cJSON_IsString(jid) ? jid->valuestring : ("r" + std::to_string(i));
-                            r.name = jnm->valuestring;
-                            r.sub = cJSON_IsString(jsb) ? jsb->valuestring : "TF 卡自定义 · 直连 MP3";
-                            r.url = jur->valuestring;
-                            list.push_back(std::move(r));
-                        }
-                    }
-                }
-                if (root) cJSON_Delete(root);
-            }
-            fclose(fp);
-        }
-    }
-    if (list.empty()) {
-        for (const auto &b : BUILTIN_RADIOS) {
-            list.push_back({b.id, b.name, b.sub, b.url});
-        }
-    }
-    xSemaphoreTake(s_mtx, portMAX_DELAY);
-    s_radios = std::move(list);
-    s_radio_rev++;
-    xSemaphoreGive(s_mtx);
-}
-
-/* -------------------------------------------------------------------------- */
 /* 生命周期：init / shutdown                                                   */
 /* -------------------------------------------------------------------------- */
-static const board_music_mcp_ops_t &get_music_mcp_ops();
-
-/* hal_glue 的 Playback::stop() 钩子实现：无锁、不拿 s_mtx、不回调进 HAL。
-   覆盖「小智直接调 Service.AudioPlayback.Stop」这条绕过 mcp_control 的外部路径。
-   解除点唯一：onPlaybackStateChanged("Playing")。 */
 static void on_explicit_playback_stop()
 {
-    /* 显式 Stop 既是「抑制 auto-next」也是「本轮播控动作」——后者保证走
-       Service.AudioPlayback.Stop（绕过 mcp_control）时 TTS 说完仍能立即 Sleep，
-       不必干等 34~38 秒的 AFE WakeEnd。两个标志均为原子，全程无锁。 */
     s_suppress_auto_next.store(true, std::memory_order_release);
     s_music_action_this_turn.store(true, std::memory_order_release);
 }
@@ -1447,8 +1210,9 @@ bool init()
     if (!s_adv_sem) s_adv_sem = xSemaphoreCreateBinary();
     if (!s_cover_sem) s_cover_sem = xSemaphoreCreateBinary();
 
-    /* 注册显式 Stop 钩子（幂等：函数指针重复赋值无副作用） */
+    /* 注册显式 Stop 钩子与跨应用语音抢占钩子 */
     glue::set_playback_stop_hook(&on_explicit_playback_stop);
+    board_music_register_voice_hook(&on_external_voice_hook);
 
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     if (s_service_ready) { xSemaphoreGive(s_mtx); return true; }
@@ -1494,7 +1258,6 @@ void shutdown()
     s_src_kind = SourceKind::NONE;
     s_active_local_idx = -1;
     s_active_net_idx = -1;
-    s_active_radio_id.clear();
     s_now_title.clear();
     s_now_artist.clear();
     s_now_badge.clear();
@@ -1510,11 +1273,12 @@ void shutdown()
     if (s_cover_sem) xSemaphoreGive(s_cover_sem);
     /* 必须先停播放器再停 music_xz（保证 audio 回调退出后才销毁 AFE） */
     svc_simple_ctrl("Stop");
-    /* 等下载/电台/封面/监控任务真正退出再释放播放器/codec，防 use-after-free */
-    for (int i = 0; i < 400 && (s_dl_task_handle != nullptr || s_radio_task_handle != nullptr ||
+    /* 等下载/封面/监控任务真正退出再释放播放器/codec，防 use-after-free */
+    for (int i = 0; i < 400 && (s_dl_task_handle != nullptr ||
                                 s_cover_task_handle != nullptr || s_adv_task != nullptr); ++i) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
+    board_music_register_voice_hook(nullptr);
     board_music_set_now_playing(false, "");
 }
 
@@ -1553,7 +1317,6 @@ static bool play_local_internal(int idx, const std::string &album_mid_hint, bool
     s_src_kind = SourceKind::LOCAL;
     s_active_local_idx = idx;
     s_active_net_idx = -1;
-    s_active_radio_id.clear();
     s_now_title = t.title;
     s_now_artist = t.artist;
     s_now_badge = t.on_sd ? "TF 卡 · /sdcard/music" : "内置示例 · /spiffs/music";
@@ -1618,24 +1381,11 @@ void togglePlayPause()
 
 void playNext()
 {
-    std::string target_radio;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    SourceKind kind = s_src_kind;
     PlayMode mode = s_play_mode;
     int lcnt = (int)s_local.size(), lidx = s_active_local_idx;
-    int rcnt = (int)s_radios.size();
-    std::string rid = s_active_radio_id;
-    if (kind == SourceKind::RADIO && rcnt > 0) {
-        int cur = 0;
-        for (int i = 0; i < rcnt; ++i) if (s_radios[i].id == rid) { cur = i; break; }
-        target_radio = s_radios[(cur + 1) % rcnt].id;
-    }
     xSemaphoreGive(s_mtx);
 
-    if (!target_radio.empty()) {
-        playRadioById(target_radio);
-        return;
-    }
     if (lcnt > 0) {
         int nxt = (mode == PlayMode::SHUFFLE && lcnt > 1)
                       ? (int)(esp_random() % (uint32_t)lcnt)
@@ -1646,23 +1396,10 @@ void playNext()
 
 void playPrev()
 {
-    std::string target_radio;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    SourceKind kind = s_src_kind;
     int lcnt = (int)s_local.size(), lidx = s_active_local_idx;
-    int rcnt = (int)s_radios.size();
-    std::string rid = s_active_radio_id;
-    if (kind == SourceKind::RADIO && rcnt > 0) {
-        int cur = 0;
-        for (int i = 0; i < rcnt; ++i) if (s_radios[i].id == rid) { cur = i; break; }
-        target_radio = s_radios[(cur - 1 + rcnt) % rcnt].id;
-    }
     xSemaphoreGive(s_mtx);
 
-    if (!target_radio.empty()) {
-        playRadioById(target_radio);
-        return;
-    }
     if (lcnt > 0) playLocalIndex((lidx <= 0) ? (lcnt - 1) : (lidx - 1));
 }
 
@@ -1952,15 +1689,15 @@ static void download_and_stream_task(void *arg)
         cfg.max_redirection_count = 5;
 
         cli = esp_http_client_init(&cfg);
-        if (!cli || esp_http_client_open(cli, 0) != ESP_OK) {
+        int64_t clen = 0;
+        int status = -1;
+        if (!cli || http_open_with_redirects(cli, &clen, &status) != ESP_OK) {
             qq_cdn_invalidate();
             err_msg = "音频直链连接失败";
             break;
         }
-        int64_t clen = esp_http_client_fetch_headers(cli);
-        int status = esp_http_client_get_status_code(cli);
         ESP_LOGI(TAG, "DL dbg: CDN status=%d clen=%lld", status, (long long)clen);
-        if (status != 200) {
+        if (status != 200 && status != 206) {
             if (status == 403 || status == 404 || status >= 500) qq_cdn_invalidate();
             err_msg = "音频 CDN HTTP " + std::to_string(status);
             break;
@@ -1997,14 +1734,31 @@ static void download_and_stream_task(void *arg)
 
         size_t cur_written = 0;
         uint32_t dbg_n = 0;
+        uint8_t hdr4[4] = {};
+        size_t hdr4_len = 0;
         while (true) {
             if (!s_service_ready || job->gen != s_stream_gen) { ok = false; break; }
             int r = esp_http_client_read(cli, (char *)io_buf, 16384);
             if (r < 0) { err_msg = "下载中断"; break; }
             if (r == 0) {
-                ok = (cur_written > 4096);
-                if (!ok) err_msg = "音频流为空";
+                bool size_ok = (cur_written > 4096) && (total_expected == 0 || cur_written >= total_expected);
+                bool eof_ok = (total_expected > 0 && cur_written >= total_expected) ||
+                              esp_http_client_is_complete_data_received(cli);
+                bool hdr_ok = (hdr4_len >= 4) && (
+                    (hdr4[0] == 'I' && hdr4[1] == 'D' && hdr4[2] == '3') ||
+                    (hdr4[0] == 0xFF && (hdr4[1] & 0xE0) == 0xE0) ||
+                    (hdr4[0] == 'R' && hdr4[1] == 'I' && hdr4[2] == 'F' && hdr4[3] == 'F') ||
+                    (hdr4[0] == 'f' && hdr4[1] == 'L' && hdr4[2] == 'a' && hdr4[3] == 'C'));
+                ok = size_ok && eof_ok && hdr_ok;
+                if (!ok) {
+                    err_msg = !hdr_ok ? "音频格式无效" : "下载不完整，已丢弃";
+                }
                 break;
+            }
+            if (hdr4_len < 4) {
+                size_t take = std::min<size_t>(4 - hdr4_len, (size_t)r);
+                memcpy(hdr4 + hdr4_len, io_buf, take);
+                hdr4_len += take;
             }
             if (fwrite(io_buf, 1, (size_t)r, part_fp) != (size_t)r) {
                 err_msg = "写入 TF 卡失败";
@@ -2063,13 +1817,14 @@ static void download_and_stream_task(void *arg)
             s_xz_triggered_dl = false;
             bool voice_hold = (s_xz_paused_music || s_voice_suspended_music);
             if (voice_hold) {
-                s_xz_pending = PendingXzAction::PLAY_LOCAL;
-                s_xz_pending_idx = (saved_idx >= 0) ? saved_idx : 0;
+                if (s_xz_pending != PendingXzAction::CTRL_STOP && s_xz_pending != PendingXzAction::CTRL_PAUSE) {
+                    s_xz_pending = PendingXzAction::PLAY_LOCAL;
+                    s_xz_pending_idx = (saved_idx >= 0) ? saved_idx : 0;
+                }
             } else {
                 s_src_kind = SourceKind::LOCAL;
                 s_active_local_idx = saved_idx;
                 s_active_net_idx = -1;
-                s_active_radio_id.clear();
                 s_now_title = job->track.title;
                 s_now_artist = job->track.artist;
                 s_playing = true;
@@ -2104,7 +1859,8 @@ static void download_and_stream_task(void *arg)
     }
 
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    bool should_unmute = (job->gen == s_stream_gen && s_service_ready && s_volume > 0);
+    bool should_unmute = (job->gen == s_stream_gen && s_service_ready && s_volume > 0 &&
+                        !s_xz_paused_music && !s_voice_suspended_music);
     if (s_dl_task_handle == xTaskGetCurrentTaskHandle()) {
         s_dl_task_handle = nullptr;
     }
@@ -2159,7 +1915,6 @@ void startDownloadAndPlayNetTrack(int net_idx)
     s_src_kind = SourceKind::NET_STREAM_DL;
     s_active_net_idx = net_idx;
     s_active_local_idx = -1;
-    s_active_radio_id.clear();
     s_now_title = t.title;
     s_now_artist = t.artist;
     s_now_badge = "平板直连 · 边下边播";
@@ -2174,10 +1929,13 @@ void startDownloadAndPlayNetTrack(int net_idx)
     s_net_rev++;
     request_cover_locked(t.title, t.artist, t.album_mid, strip_audio_ext(t.filename));
     sync_global_now_playing_locked();
+    bool in_xz_session_dl = s_xz_paused_music;
     xSemaphoreGive(s_mtx);
 
-    board_codec_request_mute(true); /* 非阻塞请求切歌过渡静音，严禁在 LVGL 线程同步写 codec I2C */
-    svc_simple_ctrl("Stop");
+    if (!in_xz_session_dl) {
+        board_codec_request_mute(true); /* 非阻塞请求切歌过渡静音，严禁在 LVGL 线程同步写 codec I2C */
+        svc_simple_ctrl("Stop");
+    }
 
     /* 等旧下载任务完全退出（最多 1s），避免新旧任务栈/缓冲叠加耗尽内存 */
     for (int i = 0; i < 100; ++i) {
@@ -2213,345 +1971,13 @@ void startDownloadAndPlayNetTrack(int net_idx)
 }
 
 /* -------------------------------------------------------------------------- */
-/* 平板直连 MP3 FM 电台直播（无需主机 ffmpeg）                                  */
+/* 小智 AI 全双工挂起/恢复 & 4 个官方 MCP 音乐工具（100% 零主机独立运行！）      */
 /* -------------------------------------------------------------------------- */
-struct RadioJobArg {
-    RadioStation st;
-    uint32_t gen;
-};
 
-static size_t parse_mp3_frame_len(const uint8_t *h, size_t avail, uint8_t *out_ver, uint8_t *out_sr_idx)
+void setVoiceDuckingEnabled(bool enabled)
 {
-    if (avail < 4) return 0;
-    if (h[0] != 0xFF || (h[1] != 0xFB && h[1] != 0xF3 && h[1] != 0xF2)) return 0;
-
-    uint8_t ver  = (h[1] >> 3) & 0x03;  /* 3=MPEG1, 2=MPEG2 */
-    uint8_t br_i = (h[2] >> 4) & 0x0F;
-    uint8_t sr_i = (h[2] >> 2) & 0x03;
-    uint8_t pad  = (h[2] >> 1) & 0x01;
-    if (br_i == 0 || br_i == 15 || sr_i == 3) return 0;
-
-    static constexpr uint16_t BR_V1_L3[16] = {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0};
-    static constexpr uint16_t BR_V2_L3[16] = {0,  8, 16, 24, 32, 40, 48, 56,  64,  80,  96, 112, 128, 144, 160, 0};
-    static constexpr uint32_t SR_V1[4]     = {44100, 48000, 32000, 0};
-    static constexpr uint32_t SR_V2[4]     = {22050, 24000, 16000, 0};
-
-    uint32_t flen = 0;
-    if (ver == 3) {
-        uint32_t br = BR_V1_L3[br_i];
-        uint32_t sr = SR_V1[sr_i];
-        if (!br || !sr) return 0;
-        flen = (144000U * br) / sr + pad;
-    } else if (ver == 2) {
-        uint32_t br = BR_V2_L3[br_i];
-        uint32_t sr = SR_V2[sr_i];
-        if (!br || !sr) return 0;
-        flen = (72000U * br) / sr + pad;
-    } else {
-        return 0;
-    }
-    if (flen < 24 || flen > 2048) return 0;
-    if (out_ver) *out_ver = ver;
-    if (out_sr_idx) *out_sr_idx = sr_i;
-    return (size_t)flen;
+    s_voice_ducking_enabled.store(enabled, std::memory_order_release);
 }
-
-static bool find_mp3_stream_sync(const uint8_t *buf, size_t len, size_t *out_off)
-{
-    if (len >= 10 && memcmp(buf, "ID3", 3) == 0 &&
-        buf[3] != 0xFF && buf[4] != 0xFF &&
-        ((buf[6] | buf[7] | buf[8] | buf[9]) & 0x80U) == 0) {
-        if (out_off) *out_off = 0;
-        return true;
-    }
-    for (size_t i = 0; i + 4 <= len; ++i) {
-        uint8_t ver1 = 0, sr1 = 0;
-        size_t flen1 = parse_mp3_frame_len(buf + i, len - i, &ver1, &sr1);
-        if (flen1 > 0 && i + flen1 + 4 <= len) {
-            uint8_t ver2 = 0, sr2 = 0;
-            size_t flen2 = parse_mp3_frame_len(buf + i + flen1, len - (i + flen1), &ver2, &sr2);
-            if (flen2 > 0 && ver2 == ver1 && sr2 == sr1) {
-                if (out_off) *out_off = i;
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-static void radio_stream_task(void *arg)
-{
-    RadioJobArg *job = static_cast<RadioJobArg *>(arg);
-    ensure_wifi_fast();
-
-    ESP_LOGI(TAG, "Direct FM tune: %s -> %s", job->st.name.c_str(), job->st.url.c_str());
-
-    esp_http_client_config_t cfg = {};
-    cfg.url = job->st.url.c_str();
-    cfg.method = HTTP_METHOD_GET;
-    cfg.timeout_ms = 8000;  /* 冷启动 DNS/边缘节点建连允许 8s，HTTP 200 后下调为 3s 流读超时 */
-    cfg.buffer_size = 8192;
-    cfg.crt_bundle_attach = esp_crt_bundle_attach;
-    cfg.user_agent = BROWSER_UA;
-    cfg.max_redirection_count = 5;
-
-    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
-    PsramRadioStream *rs = nullptr;
-    uint8_t *chunk = nullptr;
-    uint8_t *sync_buf = nullptr;
-    bool started = false;
-    std::string err_msg;
-
-    do {
-        if (!cli) {
-            err_msg = "电台直连失败，请检查 Wi-Fi";
-            break;
-        }
-
-        bool stale = false;
-        bool opened = false;
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            xSemaphoreTake(s_mtx, portMAX_DELAY);
-            stale = (job->gen != s_stream_gen || !s_service_ready);
-            xSemaphoreGive(s_mtx);
-            if (stale) break;
-
-            if (esp_http_client_open(cli, 0) == ESP_OK) {
-                opened = true;
-                break;
-            }
-            ESP_LOGW(TAG, "Direct FM connect attempt %d failed, retrying...", attempt + 1);
-            esp_http_client_close(cli);
-            if (attempt == 0) {
-                vTaskDelay(pdMS_TO_TICKS(150));
-            }
-        }
-        if (stale) break;
-        if (!opened) {
-            err_msg = "电台连接超时，请稍后重试";
-            break;
-        }
-
-        esp_http_client_fetch_headers(cli);
-        int status = esp_http_client_get_status_code(cli);
-        if (status != 200) {
-            err_msg = "电台暂不可用 (HTTP " + std::to_string(status) + ")";
-            break;
-        }
-        esp_http_client_set_timeout_ms(cli, 3000);  /* 切台时快速中断读阻塞 */
-        rs = radio_stream_create();
-        if (!rs) { err_msg = "PSRAM 缓冲不足"; break; }
-
-        xSemaphoreTake(s_mtx, portMAX_DELAY);
-        if (job->gen != s_stream_gen || !s_service_ready) { xSemaphoreGive(s_mtx); break; }
-        radio_stream_addref(rs);
-        s_cur_radio_stream = rs;
-        xSemaphoreGive(s_mtx);
-
-        chunk = (uint8_t *)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        sync_buf = (uint8_t *)heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!chunk || !sync_buf) { err_msg = "缓冲内存不足"; break; }
-
-        size_t total_rx = 0;
-        bool synced = false;
-        size_t sync_len = 0;
-        size_t discarded_pre_sync = 0;
-        int empty_reads = 0;
-
-        while (!rs->aborted && s_service_ready) {
-            size_t to_read = synced ? 4096 : (4096 - sync_len);
-            if (to_read == 0) to_read = 1024;
-            int r = esp_http_client_read(cli, (char *)chunk, (int)to_read);
-            if (r < 0) { err_msg = "电台流断开"; break; }
-            if (r == 0) {
-                if (esp_http_client_is_complete_data_received(cli)) break;
-                if (++empty_reads >= 5) { err_msg = "电台流超时断开"; break; }
-                vTaskDelay(pdMS_TO_TICKS(20));
-                continue;
-            }
-            empty_reads = 0;
-
-            if (!synced) {
-                memcpy(sync_buf + sync_len, chunk, (size_t)r);
-                sync_len += (size_t)r;
-
-                size_t sync_off = 0;
-                if (find_mp3_stream_sync(sync_buf, sync_len, &sync_off)) {
-                    synced = true;
-                    ESP_LOGI(TAG, "Direct FM MP3 sync locked: skipped %u bytes (hdr=%02x %02x %02x %02x)",
-                             (unsigned)(discarded_pre_sync + sync_off),
-                             sync_buf[sync_off], sync_buf[sync_off + 1],
-                             sync_buf[sync_off + 2], sync_buf[sync_off + 3]);
-                    size_t push_len = sync_len - sync_off;
-                    if (!radio_stream_push(rs, sync_buf + sync_off, push_len)) break;
-                    total_rx += push_len;
-                } else {
-                    if (sync_len >= 4096) {
-                        size_t keep = 1024;
-                        discarded_pre_sync += sync_len - keep;
-                        memmove(sync_buf, sync_buf + (sync_len - keep), keep);
-                        sync_len = keep;
-                    }
-                    if (discarded_pre_sync > 32768) {
-                        err_msg = "电台流非 MP3 格式";
-                        break;
-                    }
-                    continue;
-                }
-            } else {
-                if (!radio_stream_push(rs, chunk, (size_t)r)) break;
-                total_rx += (size_t)r;
-            }
-
-            if (!started && synced && total_rx >= 12288 && !rs->aborted) {
-                xSemaphoreTake(s_mtx, portMAX_DELAY);
-                bool voice_hold = (s_xz_paused_music || s_voice_suspended_music || job->gen != s_stream_gen || !s_service_ready);
-                xSemaphoreGive(s_mtx);
-                if (voice_hold) {
-                    err_msg = "语音通话占用，已取消电台开播";
-                    break;
-                }
-                started = true;
-                prepare_codec_for_music();
-                radio_stream_addref(rs);
-                FILE *vfp = funopen(rs, radio_readfn, nullptr, radio_seekfn, radio_closefn);
-                if (vfp) {
-                    xSemaphoreTake(s_mtx, portMAX_DELAY);
-                    s_suppress_auto_next.store(true, std::memory_order_release);
-                    xSemaphoreGive(s_mtx);
-                    esp_err_t pr = svc_play_url(job->st.url) ? ESP_OK : ESP_FAIL;
-                    /* 单点关闭：radio_closefn 内部已经 abort + release（引用计数 −1，可能立即 free）。
-                       错误分支不得再次 fclose，否则对已释放的 stream 二次释放（UAF / 堆破坏）。 */
-                    fclose(vfp);
-                    vfp = nullptr;
-                    xSemaphoreTake(s_mtx, portMAX_DELAY);
-                    s_suppress_auto_next.store(false, std::memory_order_release);
-                    xSemaphoreGive(s_mtx);
-                    ESP_LOGI(TAG, "Direct FM playback started: %s (pr=%d, buffered=%u)",
-                             job->st.name.c_str(), (int)pr, (unsigned)total_rx);
-                    if (pr != ESP_OK) {
-                        err_msg = "电台解码启动失败";
-                        started = false;
-                        break;
-                    }
-                } else {
-                    radio_stream_release(rs);
-                    err_msg = "电台流句柄创建失败";
-                    started = false;
-                    break;
-                }
-            }
-        }
-    } while (0);
-
-    if (sync_buf) heap_caps_free(sync_buf);
-    if (chunk) heap_caps_free(chunk);
-    if (rs) {
-        xSemaphoreTake(rs->lock, portMAX_DELAY);
-        rs->eof = true;
-        xSemaphoreGive(rs->lock);
-        xSemaphoreGive(rs->rd_sem);
-        radio_stream_release(rs);
-    }
-    if (cli) { esp_http_client_close(cli); esp_http_client_cleanup(cli); }
-
-    xSemaphoreTake(s_mtx, portMAX_DELAY);
-    if (s_radio_task_handle == xTaskGetCurrentTaskHandle()) {
-        s_radio_task_handle = nullptr;
-    }
-    bool active_gen = (job->gen == s_stream_gen);
-    if (!started && active_gen) {
-        s_suppress_auto_next.store(false, std::memory_order_release);
-        s_playing = false;
-        if (!err_msg.empty()) push_toast_locked(err_msg, false);
-        sync_global_now_playing_locked();
-    } else if (started && active_gen && !rs->aborted && !err_msg.empty()) {
-        s_playing = false;
-        push_toast_locked(err_msg, false);
-        sync_global_now_playing_locked();
-    }
-    bool should_unmute = (!started && active_gen && s_service_ready && s_volume > 0);
-    xSemaphoreGive(s_mtx);
-
-    if (should_unmute) {
-        board_codec_mute_set(false);
-    }
-    delete job;
-    board_psram_task_exit();
-}
-
-void playRadioById(const std::string &station_id)
-{
-    RadioStation target;
-    bool found = false;
-    uint32_t gen = 0;
-
-    xSemaphoreTake(s_mtx, portMAX_DELAY);
-    if (!s_service_ready) { xSemaphoreGive(s_mtx); return; }
-    for (const auto &r : s_radios) {
-        if (r.id == station_id) { target = r; found = true; break; }
-    }
-    if (!found || target.url.empty()) {
-        push_toast_locked("未找到电台流地址", false);
-        xSemaphoreGive(s_mtx);
-        return;
-    }
-    s_fast_fail_streak = 0;
-    s_suppress_auto_next.store(true, std::memory_order_release);
-    abort_active_streams_locked();
-    gen = s_stream_gen;
-    s_src_kind = SourceKind::RADIO;
-    s_active_radio_id = target.id;
-    s_active_local_idx = -1;
-    s_active_net_idx = -1;
-    s_now_title = target.name;
-    s_now_artist = target.sub;
-    s_now_badge = "FM 直播 · 平板直连 MP3";
-    s_est_total_ms = 0;
-    s_playing = true;
-    s_paused = false;
-    s_radio_rev++;
-    clear_cover_locked();
-    sync_global_now_playing_locked();
-    xSemaphoreGive(s_mtx);
-
-    board_codec_request_mute(true); /* 非阻塞切台静音过渡 */
-    svc_simple_ctrl("Stop");
-
-    for (int i = 0; i < 30; ++i) {
-        xSemaphoreTake(s_mtx, portMAX_DELAY);
-        bool running = (s_radio_task_handle != nullptr);
-        xSemaphoreGive(s_mtx);
-        if (!running) break;
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-
-    auto *job = new RadioJobArg{target, gen};
-    TaskHandle_t new_handle = nullptr;
-    xSemaphoreTake(s_mtx, portMAX_DELAY);
-    BaseType_t ok = (job->gen == s_stream_gen && s_service_ready)
-        ? board_psram_task_create(radio_stream_task, "music_radio", 16384, job, 5,
-                                  &new_handle, tskNO_AFFINITY)
-        : pdFAIL;
-    if (ok == pdPASS) {
-        s_radio_task_handle = new_handle;
-        xSemaphoreGive(s_mtx);
-    } else {
-        if (job->gen == s_stream_gen) {
-            s_suppress_auto_next.store(false, std::memory_order_release);
-            s_playing = false;
-            push_toast_locked("电台启动失败", false);
-            sync_global_now_playing_locked();
-        }
-        xSemaphoreGive(s_mtx);
-        delete job;
-        board_codec_request_mute(false);
-    }
-}
-
-/* -------------------------------------------------------------------------- */
-/* 小智 AI 全双工挂起/恢复 & 5 个官方 MCP 音乐工具（100% 零主机独立运行！）      */
-/* -------------------------------------------------------------------------- */
 
 void suspendForXiaozhi()
 {
@@ -2564,7 +1990,8 @@ void suspendForXiaozhi()
     if (!s_service_ready) { xSemaphoreGive(s_mtx); return; }
     if (!s_xz_paused_music) {
         s_xz_paused_music = true;
-        was_playing = (audio_player_get_state() == AUDIO_PLAYER_STATE_PLAYING);
+        was_playing = s_voice_ducking_enabled.load(std::memory_order_acquire) &&
+                      (audio_player_get_state() == AUDIO_PLAYER_STATE_PLAYING);
         s_was_playing_before_xz = was_playing;
         s_xz_pending = PendingXzAction::NONE;
         s_xz_pending_idx = -1;
@@ -2643,9 +2070,6 @@ void onXiaozhiTurnFinished()
     switch (act) {
     case PendingXzAction::DL_NET_TRACK:
         if (idx >= 0) startDownloadAndPlayNetTrack(idx);
-        break;
-    case PendingXzAction::PLAY_RADIO:
-        if (!str.empty()) playRadioById(str);
         break;
     case PendingXzAction::PLAY_LOCAL:
         if (idx >= 0) playLocalIndex(idx);
@@ -2728,55 +2152,6 @@ static bool mcp_search_and_download(const char *query, char *reply_buf, size_t r
     startDownloadAndPlayNetTrack(0);
     snprintf(reply_buf, reply_cap, "已找到《%s》等 %u 个版本，正在为你下载到 TF 卡并马上播放。",
              top_disp.c_str(), (unsigned)cnt);
-    return true;
-}
-
-static bool mcp_play_radio(const char *station, char *reply_buf, size_t reply_cap)
-{
-    if (!isRunning()) init();
-    std::string q = station ? station : "";
-    auto radios = getRadioStations();
-    if (radios.empty()) {
-        snprintf(reply_buf, reply_cap, "电台列表为空");
-        return false;
-    }
-    int best = 0;
-    if (!q.empty()) {
-        for (int i = 0; i < (int)radios.size(); ++i) {
-            if (radios[i].name.find(q) != std::string::npos ||
-                radios[i].sub.find(q) != std::string::npos ||
-                q.find(radios[i].name) != std::string::npos) {
-                best = i;
-                break;
-            }
-        }
-        if (q.find("101") != std::string::npos) {
-            for (int i = 0; i < (int)radios.size(); ++i) if (radios[i].id == "sh_101") { best = i; break; }
-        } else if (q.find("广东") != std::string::npos) {
-            for (int i = 0; i < (int)radios.size(); ++i) if (radios[i].id == "gd_music") { best = i; break; }
-        } else if (q.find("江苏") != std::string::npos) {
-            for (int i = 0; i < (int)radios.size(); ++i) if (radios[i].id == "js_classic") { best = i; break; }
-        } else if (q.find("湖南") != std::string::npos || q.find("芒果") != std::string::npos) {
-            for (int i = 0; i < (int)radios.size(); ++i) if (radios[i].id == "hn_mango") { best = i; break; }
-        } else if (q.find("陕西") != std::string::npos || q.find("1055") != std::string::npos) {
-            for (int i = 0; i < (int)radios.size(); ++i) if (radios[i].id == "sx_1055") { best = i; break; }
-        }
-    }
-    std::string sid = radios[best].id;
-    std::string sname = radios[best].name;
-    bool in_xz_turn = false;
-    xSemaphoreTake(s_mtx, portMAX_DELAY);
-    s_req_switch_tab = 2;
-    in_xz_turn = s_xz_paused_music;
-    s_music_action_this_turn.store(true, std::memory_order_release);  /* 播控类 MCP：回合级锁存，仅 Slept 清 */
-    if (in_xz_turn) {
-        s_xz_pending = PendingXzAction::PLAY_RADIO;
-        s_xz_pending_str = sid;
-    }
-    xSemaphoreGive(s_mtx);
-
-    if (!in_xz_turn) playRadioById(sid);
-    snprintf(reply_buf, reply_cap, "好的，马上为你接通《%s》直连 FM 直播。", sname.c_str());
     return true;
 }
 
@@ -2893,10 +2268,10 @@ void onPlaybackStateChanged(const std::string &state)
 {
     if (!s_mtx) return;
     if (state == "Playing") {
-        /* 抑制解除必须放在取锁之前：本行是唯一「真起播」解除点，若留在 50ms 超时锁内，
+        /* 抑制解除必须放在取锁之前：本行是唯一「真起播」解除点，若留在超时锁内，
            一旦取锁失败就被静默丢弃 → suppress 永久为真、自动切歌彻底失效。 */
         s_suppress_auto_next.store(false, std::memory_order_release);
-        if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(250)) == pdTRUE) {
             s_playing = true;
             s_paused = false;
             s_play_gen = s_stream_gen;   /* 记录本条 Playing 属于哪一代，供 Idle 归属校验 */
@@ -2904,7 +2279,7 @@ void onPlaybackStateChanged(const std::string &state)
             xSemaphoreGive(s_mtx);
         }
     } else if (state == "Paused") {
-        if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(250)) == pdTRUE) {
             s_paused = true;
             s_playing = false;
             sync_global_now_playing_locked();
@@ -2912,7 +2287,7 @@ void onPlaybackStateChanged(const std::string &state)
         }
     } else if (state == "Idle") {
         bool should_adv = false;
-        if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        if (xSemaphoreTake(s_mtx, pdMS_TO_TICKS(250)) == pdTRUE) {
             uint32_t elapsed = board_audio_get_played_ms();
             /* 代际校验：切歌/停止都会 abort_active_streams_locked() 把 s_stream_gen++，
                所以旧曲延迟到达的 Idle 在此必然不匹配，不得驱动新曲 auto-next。 */
@@ -2951,13 +2326,6 @@ static service::FunctionResult custom_mcp_search_cb(service::FunctionParameterMa
     return service::FunctionResult{ .success = ok, .error_message = ok ? "" : buf, .data = std::string(buf) };
 }
 
-static service::FunctionResult custom_mcp_radio_cb(service::FunctionParameterMap &&params)
-{
-    char buf[256] = "";
-    bool ok = mcp_play_radio(extract_str_param(params, "station").c_str(), buf, sizeof(buf));
-    return service::FunctionResult{ .success = ok, .error_message = ok ? "" : buf, .data = std::string(buf) };
-}
-
 static service::FunctionResult custom_mcp_local_cb(service::FunctionParameterMap &&params)
 {
     char buf[256] = "";
@@ -2992,14 +2360,6 @@ bool registerMcpTools()
     });
     tools.push_back(mcp_utils::CustomTool{
         .schema = {
-            .name = "self.music.play_radio",
-            .description = "Play a live Chinese FM music radio station.",
-            .parameters = { { .name = "station", .description = "Radio station name", .type = service::FunctionValueType::String } },
-        },
-        .callback = custom_mcp_radio_cb,
-    });
-    tools.push_back(mcp_utils::CustomTool{
-        .schema = {
             .name = "self.music.play_local",
             .description = "Play a local song stored on /sdcard/music matching keyword.",
             .parameters = { { .name = "query", .description = "Keyword or empty for first", .type = service::FunctionValueType::String } },
@@ -3027,7 +2387,7 @@ bool registerMcpTools()
     service::FunctionParameterMap p;
     p["Tools"] = BROOKESIA_DESCRIBE_TO_JSON(tools).as_array();
     auto res = xz.call_function_sync("AddMCP_ToolsWithCustomFunction", p, 15000);
-    ESP_LOGI(TAG, "Register 5 self.music.* MCP tools: success=%d err=%s",
+    ESP_LOGI(TAG, "Register 4 self.music.* MCP tools: success=%d err=%s",
              res.success, res.error_message.c_str());
     return res.success;
 }
@@ -3068,7 +2428,6 @@ UiSnapshot getSnapshot()
     snap.local_count = s_local.size();
     snap.active_local_idx = s_active_local_idx;
     snap.active_net_idx = s_active_net_idx;
-    snap.active_radio_id = s_active_radio_id;
     snap.played_ms = board_audio_get_played_ms();
     snap.est_total_ms = s_est_total_ms;
     int cur_vol = board_codec_volume_get();
@@ -3088,7 +2447,6 @@ UiSnapshot getSnapshot()
     snap.dl_error = s_dl_error;
     snap.local_rev = s_local_rev;
     snap.net_rev = s_net_rev;
-    snap.radio_rev = s_radio_rev;
     snap.cover_rev = s_cover_rev;
     snap.cover_has_art = s_cover_has_art;
     snap.search_busy = s_search_busy;
@@ -3152,16 +2510,6 @@ std::vector<NetTrack> getNetTracks()
     if (!s_mtx) return out;
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     out = s_net;
-    xSemaphoreGive(s_mtx);
-    return out;
-}
-
-std::vector<RadioStation> getRadioStations()
-{
-    std::vector<RadioStation> out;
-    if (!s_mtx) return out;
-    xSemaphoreTake(s_mtx, portMAX_DELAY);
-    out = s_radios;
     xSemaphoreGive(s_mtx);
     return out;
 }

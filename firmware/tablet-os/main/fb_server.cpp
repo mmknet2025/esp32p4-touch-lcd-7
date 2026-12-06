@@ -170,15 +170,23 @@ static void fb_server_task(void *arg)
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &rcv_to, sizeof(rcv_to));
         setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &snd_to, sizeof(snd_to));
 
-        char req_buf[256] = {};
-        ssize_t rlen = recv(client, req_buf, sizeof(req_buf) - 1, 0);
-        if (rlen <= 0 || strncmp(req_buf, "GET ", 4) != 0) {
+        char req_buf[1024] = {};
+        ssize_t total_r = 0;
+        while (total_r < static_cast<ssize_t>(sizeof(req_buf) - 1)) {
+            ssize_t rlen = recv(client, req_buf + total_r, sizeof(req_buf) - 1 - total_r, 0);
+            if (rlen <= 0) break;
+            total_r += rlen;
+            req_buf[total_r] = '\0';
+            if (strstr(req_buf, "\r\n\r\n") != nullptr) break;
+        }
+        if (total_r <= 0 || strncmp(req_buf, "GET ", 4) != 0) {
             send_err_500(client);
             close(client);
             continue;
         }
-        /* 只放行 GET /fb.raw + 正确 token；其余一律 403 并断开（此前任意 GET 都能拉整屏）。 */
-        if (strncmp(req_buf, "GET /fb.raw", 11) != 0 || !token_ok(req_buf)) {
+        /* 只放行精确路径 GET /fb.raw（空格或 ?）+ 正确 token；其余一律 403 并断开。 */
+        if (strncmp(req_buf, "GET /fb.raw", 11) != 0 ||
+            (req_buf[11] != ' ' && req_buf[11] != '?') || !token_ok(req_buf)) {
             ESP_LOGW(TAG, "Denied framebuffer request (path/token mismatch)");
             send_err_403(client);
             close(client);

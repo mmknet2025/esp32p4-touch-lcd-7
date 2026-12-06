@@ -8,6 +8,8 @@
  */
 #include "glue_audio.hpp"
 
+#include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstring>
 #include "esp_log.h"
@@ -15,6 +17,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
+#include "freertos/idf_additions.h"
 #include "board_audio.h"
 #include "audio_player.h"
 #include "encoder/impl/esp_opus_enc.h"
@@ -28,22 +31,34 @@ using namespace esp_brookesia;
 namespace glue {
 
 // B2: 语音处理/唤醒词时序控制（agent 经 extern "C" 调用，对齐生产 start_dialogue_turn/TTS_START/finish_dialogue_turn）
+static std::mutex g_enc_mtx;
 static Encoder *g_active_enc = nullptr;
 static std::atomic<bool> g_local_playing{false};
 static std::atomic<bool> g_tts_speaking{false};
 static std::atomic<int64_t> g_playback_start_us{0};
+static std::atomic<bool> g_chime_enabled{true};
 
 static void sync_wake_strict()
 {
+    std::lock_guard<std::mutex> lk(g_enc_mtx);
     if (g_active_enc) {
         g_active_enc->set_wake_word_strict(g_local_playing.load() || g_tts_speaking.load());
     }
 }
 
-extern "C" void glue_encoder_set_voice(bool on) { if (g_active_enc) g_active_enc->set_voice_processing(on); }
-extern "C" void glue_encoder_set_wake(bool on) { if (g_active_enc) g_active_enc->set_wake_word(on); }
+extern "C" void glue_encoder_set_voice(bool on)
+{
+    std::lock_guard<std::mutex> lk(g_enc_mtx);
+    if (g_active_enc) g_active_enc->set_voice_processing(on);
+}
+extern "C" void glue_encoder_set_wake(bool on)
+{
+    std::lock_guard<std::mutex> lk(g_enc_mtx);
+    if (g_active_enc) g_active_enc->set_wake_word(on);
+}
 extern "C" void glue_encoder_set_paused(bool paused)
 {
+    std::lock_guard<std::mutex> lk(g_enc_mtx);
     if (g_active_enc) {
         if (paused) g_active_enc->pause();
         else g_active_enc->resume();
@@ -58,10 +73,15 @@ extern "C" void glue_encoder_set_tts_speaking(bool on)
     sync_wake_strict();
 }
 
+extern "C" void glue_set_chime_enabled(bool on)
+{
+    g_chime_enabled.store(on, std::memory_order_release);
+}
+
 extern "C" void glue_play_chime(void)
 {
-    if (g_local_playing.load()) {
-        return;  // 避免与 audio_player 争抢 I2S 输出
+    if (!g_chime_enabled.load(std::memory_order_acquire) || g_local_playing.load()) {
+        return;  // 用户关闭提示音或避免与 audio_player 争抢 I2S 输出
     }
     board_codec_ensure_tts_output();
 
@@ -188,9 +208,16 @@ bool Playback::play(const std::string &url)
 {
     std::string path = url;
     if (path.rfind("http://", 0) == 0 || path.rfind("https://", 0) == 0) {
-        // 轻量直通流：esp_http_client + funopen（补 fetch_headers / 重定向 / TLS 证书束）
-        struct HttpStream { esp_http_client_handle_t client; };
-        auto *st = new HttpStream{nullptr};
+        // 轻量直通流：esp_http_client + funopen（补 fetch_headers / 重定向 / TLS 证书束 / 2KB header 缓存以支持 is_mp3 SEEK_SET(0)）
+        struct HttpStream {
+            esp_http_client_handle_t client;
+            uint8_t hdr_cache[2048];
+            size_t hdr_len;
+            uint64_t logical_pos;
+        };
+        auto *st = static_cast<HttpStream *>(
+            heap_caps_calloc(1, sizeof(HttpStream), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!st) return false;
         esp_http_client_config_t cfg = {};
         cfg.url = path.c_str();
         cfg.timeout_ms = 15000;
@@ -198,7 +225,7 @@ bool Playback::play(const std::string &url)
         cfg.buffer_size_tx = 1024;
         cfg.crt_bundle_attach = esp_crt_bundle_attach;
         st->client = esp_http_client_init(&cfg);
-        if (!st->client) { delete st; return false; }
+        if (!st->client) { heap_caps_free(st); return false; }
 
         int status = -1;
         esp_err_t err = ESP_FAIL;
@@ -206,13 +233,13 @@ bool Playback::play(const std::string &url)
             err = esp_http_client_open(st->client, 0);
             if (err != ESP_OK) {
                 ESP_LOGE(TAG, "Playback http open failed: %s", esp_err_to_name(err));
-                esp_http_client_cleanup(st->client); delete st;
+                esp_http_client_cleanup(st->client); heap_caps_free(st);
                 return false;
             }
             int64_t content_len = esp_http_client_fetch_headers(st->client);
             if (content_len < 0 && !esp_http_client_is_chunked_response(st->client)) {
                 ESP_LOGE(TAG, "Playback http fetch_headers failed");
-                esp_http_client_close(st->client); esp_http_client_cleanup(st->client); delete st;
+                esp_http_client_close(st->client); esp_http_client_cleanup(st->client); heap_caps_free(st);
                 return false;
             }
             status = esp_http_client_get_status_code(st->client);
@@ -225,23 +252,52 @@ bool Playback::play(const std::string &url)
         }
         if (status != 200 && status != 206) {
             ESP_LOGE(TAG, "Playback http status %d", status);
-            esp_http_client_close(st->client); esp_http_client_cleanup(st->client); delete st;
+            esp_http_client_close(st->client); esp_http_client_cleanup(st->client); heap_caps_free(st);
             return false;
         }
         auto readfn = [](void *cookie, char *buf, int len) -> int {
             auto *s = static_cast<HttpStream *>(cookie);
+            if (!s || len <= 0) return 0;
+            if (s->logical_pos < s->hdr_len) {
+                size_t take = std::min(static_cast<size_t>(len), s->hdr_len - static_cast<size_t>(s->logical_pos));
+                memcpy(buf, s->hdr_cache + s->logical_pos, take);
+                s->logical_pos += take;
+                return static_cast<int>(take);
+            }
             int r = esp_http_client_read(s->client, buf, len);
+            if (r > 0) {
+                if (s->logical_pos == s->hdr_len && s->hdr_len < sizeof(s->hdr_cache)) {
+                    size_t cache_take = std::min(static_cast<size_t>(r), sizeof(s->hdr_cache) - s->hdr_len);
+                    memcpy(s->hdr_cache + s->hdr_len, buf, cache_take);
+                    s->hdr_len += cache_take;
+                }
+                s->logical_pos += static_cast<uint64_t>(r);
+            }
             return r >= 0 ? r : -1;
+        };
+        auto seekfn = [](void *cookie, fpos_t off, int whence) -> fpos_t {
+            auto *s = static_cast<HttpStream *>(cookie);
+            if (!s) return static_cast<fpos_t>(-1);
+            if (whence == SEEK_CUR && off == 0) {
+                return static_cast<fpos_t>(s->logical_pos);
+            }
+            if (whence == SEEK_SET && off >= 0 &&
+                static_cast<size_t>(off) <= s->hdr_len && s->logical_pos <= s->hdr_len) {
+                s->logical_pos = static_cast<uint64_t>(off);
+                return off;
+            }
+            errno = ESPIPE;
+            return static_cast<fpos_t>(-1);
         };
         auto closefn = [](void *cookie) -> int {
             auto *s = static_cast<HttpStream *>(cookie);
             esp_http_client_close(s->client);
             esp_http_client_cleanup(s->client);
-            delete s;
+            heap_caps_free(s);
             return 0;
         };
-        FILE *fp = funopen(st, readfn, nullptr, nullptr, closefn);
-        if (!fp) { esp_http_client_close(st->client); esp_http_client_cleanup(st->client); delete st; return false; }
+        FILE *fp = funopen(st, readfn, nullptr, seekfn, closefn);
+        if (!fp) { esp_http_client_close(st->client); esp_http_client_cleanup(st->client); heap_caps_free(st); return false; }
         err = board_player_play_stream(fp, "glue_http");  // ESP_OK 时 fp 所有权移交 player
         if (err != ESP_OK) { fclose(fp); }
         ESP_LOGI(TAG, "Playback play stream %s -> %s", path.c_str(), esp_err_to_name(err));
@@ -324,8 +380,6 @@ bool Encoder::start(const EncoderDynamicConfig &config, Callbacks callbacks)
     proc_->setPcmFrameCallback([this](const int16_t *pcm, size_t n) { on_pcm(pcm, n); });
     proc_->enableWakeWord(true);
     proc_->enableVoiceProcessing(false);  // 空闲态 voice=false（对齐生产）；唤醒开通道后由 agent 置 true
-    g_active_enc = this;
-    sync_wake_strict();
 
     // 3. Opus 编码器（配置镜像 music_xiaozhi 已验收参数）
     esp_opus_enc_config_t enc = ESP_OPUS_ENC_CONFIG_DEFAULT();
@@ -349,27 +403,46 @@ bool Encoder::start(const EncoderDynamicConfig &config, Callbacks callbacks)
     if (esp_opus_enc_open(&enc, sizeof(enc), &opus_enc_) != ESP_AUDIO_ERR_OK ||
         esp_opus_enc_get_frame_size(opus_enc_, &in_sz, reinterpret_cast<int *>(&opus_out_bytes_)) != ESP_AUDIO_ERR_OK) {
         ESP_LOGE(TAG, "Encoder: opus open failed");
-        proc_->shutdown(); delete proc_; proc_ = nullptr;
+        cleanup_resources();
         return false;
     }
     opus_in_bytes_ = static_cast<size_t>(in_sz);
 
     // 4. 环形缓冲 + PCM 队列（PSRAM）
     frame_ring_ = xRingbufferCreateWithCaps(RING_CAP, RINGBUF_TYPE_NOSPLIT, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);  // 帧对齐：一帧一 item（PSRAM 保内部 DMA）
-    pcm_q_ = xQueueCreate(8, sizeof(PcmChunk));
+    pcm_q_ = xQueueCreateWithCaps(8, sizeof(PcmChunk), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!frame_ring_ || !pcm_q_) {
         ESP_LOGE(TAG, "Encoder: PSRAM alloc failed");
-        stop();
+        cleanup_resources();
         return false;
     }
+
+    {
+        std::lock_guard<std::mutex> lk(g_enc_mtx);
+        g_active_enc = this;
+    }
+    sync_wake_strict();
 
     running_.store(true);
     paused_.store(false);
     wake_active_.store(false);
 
     // 5. 采集任务 + 编码任务（PSRAM 栈；编码需 ~40KB）
-    board_psram_task_create(&Encoder::mic_task_entry, "glue_mic", 12288, this, 6, &mic_task_, tskNO_AFFINITY);
-    board_psram_task_create(&Encoder::enc_task_entry, "glue_enc", 40960, this, 5, &enc_task_, tskNO_AFFINITY);
+    mic_exited_.store(false);
+    if (board_psram_task_create(&Encoder::mic_task_entry, "glue_mic", 12288, this, 6, &mic_task_, tskNO_AFFINITY) != pdPASS) {
+        ESP_LOGE(TAG, "Encoder: mic task create failed");
+        mic_exited_.store(true);
+        running_.store(false);
+        cleanup_resources();
+        return false;
+    }
+    enc_exited_.store(false);
+    if (board_psram_task_create(&Encoder::enc_task_entry, "glue_enc", 40960, this, 5, &enc_task_, tskNO_AFFINITY) != pdPASS) {
+        ESP_LOGE(TAG, "Encoder: enc task create failed");
+        enc_exited_.store(true);
+        stop();
+        return false;
+    }
 
     started_.store(true);
     ESP_LOGI(TAG, "Encoder started (afe=%d, %lu Hz, wake words: 你好小智)",
@@ -428,6 +501,7 @@ void Encoder::mic_loop()
         if (tdm48) heap_caps_free(tdm48);
         if (mmr16) heap_caps_free(mmr16);
         mic_task_ = nullptr;
+        mic_exited_.store(true, std::memory_order_release);
         board_psram_task_exit();
     }
     ESP_LOGI(TAG, "mic_loop: 48kHz TDM -> 3:1 decimation -> 16kHz MMR (feed=%u)", (unsigned)feed_frames);
@@ -464,6 +538,7 @@ void Encoder::mic_loop()
     heap_caps_free(tdm48);
     heap_caps_free(mmr16);
     mic_task_ = nullptr;
+    mic_exited_.store(true, std::memory_order_release);
     board_psram_task_exit();
 }
 
@@ -476,6 +551,7 @@ void Encoder::enc_loop()
         if (frame) heap_caps_free(frame);
         if (enc_out) heap_caps_free(enc_out);
         enc_task_ = nullptr;
+        enc_exited_.store(true, std::memory_order_release);
         board_psram_task_exit();
     }
     while (running_.load()) {
@@ -494,6 +570,7 @@ void Encoder::enc_loop()
     heap_caps_free(frame);
     heap_caps_free(enc_out);
     enc_task_ = nullptr;
+    enc_exited_.store(true, std::memory_order_release);
     board_psram_task_exit();
 }
 
@@ -516,20 +593,41 @@ int Encoder::read_encoded_data(uint8_t *data, size_t size)
     return static_cast<int>(n);
 }
 
+void Encoder::cleanup_resources()
+{
+    {
+        std::lock_guard<std::mutex> lk(g_enc_mtx);
+        if (g_active_enc == this) g_active_enc = nullptr;
+    }
+    if (proc_) { proc_->shutdown(); delete proc_; proc_ = nullptr; }
+    if (opus_enc_) { esp_opus_enc_close(opus_enc_); opus_enc_ = nullptr; }
+    if (pcm_q_) { vQueueDeleteWithCaps(pcm_q_); pcm_q_ = nullptr; }
+    if (frame_ring_) { vRingbufferDeleteWithCaps(frame_ring_); frame_ring_ = nullptr; }
+    board_audio_set_duplex_48k_mode(false);
+}
+
 void Encoder::stop()
 {
-    if (!running_.exchange(false)) {
+    running_.store(false);
+    // 等待任务退出（board_psram_task_exit 经共享 reaper 回收），最长 3s
+    bool tasks_exited = false;
+    for (int i = 0; i < 150; ++i) {
+        if (mic_exited_.load(std::memory_order_acquire) && enc_exited_.load(std::memory_order_acquire)) {
+            tasks_exited = true;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_enc_mtx);
+        if (g_active_enc == this) g_active_enc = nullptr;
+    }
+    if (!tasks_exited) {
+        ESP_LOGE(TAG, "Encoder::stop timeout waiting for mic/enc tasks; skipping resource free to avoid UAF");
         started_.store(false);
         return;
     }
-    // 等待任务退出（board_psram_task_exit 经共享 reaper 回收）
-    for (int i = 0; i < 50 && (mic_task_ || enc_task_); ++i) vTaskDelay(pdMS_TO_TICKS(20));
-    if (g_active_enc == this) g_active_enc = nullptr;
-    if (proc_) { proc_->shutdown(); delete proc_; proc_ = nullptr; }
-    if (opus_enc_) { esp_opus_enc_close(opus_enc_); opus_enc_ = nullptr; }
-    if (pcm_q_) { vQueueDelete(pcm_q_); pcm_q_ = nullptr; }
-    if (frame_ring_) { vRingbufferDeleteWithCaps(frame_ring_); frame_ring_ = nullptr; }
-    board_audio_set_duplex_48k_mode(false);
+    cleanup_resources();
     started_.store(false);
     ESP_LOGI(TAG, "Encoder stopped");
 }

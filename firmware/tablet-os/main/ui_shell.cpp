@@ -164,6 +164,7 @@ struct UiWidgets {
     bool chime_on = true;
     bool ducking_on = true;
     bool glow_on = false;
+    int pre_sleep_brightness = 80;
     int64_t last_vol_commit_us = 0;
     int pending_vol = -1;
 
@@ -477,6 +478,10 @@ static void refresh_timer_cb(lv_timer_t *)
         cover_dirty = g_snap.cover_dirty;
         cover_has_art = g_snap.cover_has_art;
         cover_slot = g_snap.cover_slot;
+        if (cover_dirty && cover_has_art) {
+            /* 在持 g_snap.mtx 内原子登记读槽，消灭锁外登记的时间窗 */
+            g_ui.cover_read_slot.store(cover_slot, std::memory_order_release);
+        }
         g_snap.cover_dirty = false;
         dma_free = g_snap.dma_free;
         dma_largest = g_snap.dma_largest;
@@ -592,8 +597,6 @@ static void refresh_timer_cb(lv_timer_t *)
     }
 
     if (cover_dirty) {
-        /* 读侧登记：告诉写侧「这个槽正在被 LVGL 显示」，写侧据此跳过，避免覆盖正在渲染的缓冲。 */
-        if (cover_has_art) g_ui.cover_read_slot.store(cover_slot, std::memory_order_release);
         if (cover_has_art && cover_slot < 3 && g_ui.mini_cov_buf[cover_slot] && g_ui.cc_cov_buf[cover_slot]) {
             if (g_ui.mini_cov_img) {
                 std::memset(&g_ui.mini_cov_dsc, 0, sizeof(g_ui.mini_cov_dsc));
@@ -1123,6 +1126,7 @@ bool init(lv_display_t *disp, const lv_font_t *zh_font, Actions actions)
             if (idx == 0) {
                 g_ui.chime_on = !g_ui.chime_on;
                 apply_toggle_style(g_ui.cc_toggles[0], g_ui.cc_toggle_icos[0], g_ui.chime_on);
+                if (g_ui.actions.on_chime_toggle) g_ui.actions.on_chime_toggle(g_ui.chime_on);
                 show_toast_lvgl(g_ui.chime_on ? "唤醒音：开" : "唤醒音：关");
             } else if (idx == 1) {
                 g_ui.ducking_on = !g_ui.ducking_on;
@@ -1138,6 +1142,8 @@ bool init(lv_display_t *disp, const lv_font_t *zh_font, Actions actions)
                 set_cc_open(false);
                 set_dock_open(false);
                 if (g_ui.sleep_curtain) {
+                    g_ui.pre_sleep_brightness = (g_ui.brightness > 5) ? g_ui.brightness : 80;
+                    board_display_brightness_set(5);
                     lv_obj_clear_flag(g_ui.sleep_curtain, LV_OBJ_FLAG_HIDDEN);
                     lv_obj_move_foreground(g_ui.sleep_curtain);
                     /* 真正进入睡眠：只拉黑幕布而不通知 agent，会导致屏幕黑了麦克风仍在收。
@@ -1154,6 +1160,16 @@ bool init(lv_display_t *disp, const lv_font_t *zh_font, Actions actions)
             } else if (idx == 5) {
                 g_ui.glow_on = !g_ui.glow_on;
                 apply_toggle_style(g_ui.cc_toggles[5], g_ui.cc_toggle_icos[5], g_ui.glow_on);
+                lv_opa_t bd_o = g_ui.glow_on ? 255 : 224;
+                lv_opa_t bg_o = g_ui.glow_on ? 156 : 128;
+                if (g_ui.cc_panel) {
+                    lv_obj_set_style_border_opa(g_ui.cc_panel, bd_o, 0);
+                    lv_obj_set_style_bg_opa(g_ui.cc_panel, bg_o, 0);
+                }
+                if (g_ui.left_dock) {
+                    lv_obj_set_style_border_opa(g_ui.left_dock, bd_o, 0);
+                    lv_obj_set_style_bg_opa(g_ui.left_dock, bg_o, 0);
+                }
                 show_toast_lvgl(g_ui.glow_on ? "高光透亮：增强" : "高光透亮：标准");
             }
         }, LV_EVENT_CLICKED, nullptr);
@@ -1433,6 +1449,7 @@ bool init(lv_display_t *disp, const lv_font_t *zh_font, Actions actions)
     lv_obj_set_style_text_opa(slp_lbl, 150, 0);
     lv_obj_add_event_cb(g_ui.sleep_curtain, [](lv_event_t *) {
         lv_obj_add_flag(g_ui.sleep_curtain, LV_OBJ_FLAG_HIDDEN);
+        board_display_brightness_set(g_ui.pre_sleep_brightness);
         /* 触屏唤醒必须同步拉起语音：否则幕布消失但 agent 仍停在 Sleep，用户对屏说话无响应 */
         if (g_ui.actions.on_wake_or_interrupt) g_ui.actions.on_wake_or_interrupt();
     }, LV_EVENT_CLICKED, nullptr);

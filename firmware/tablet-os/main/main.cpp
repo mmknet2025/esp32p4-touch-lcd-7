@@ -27,6 +27,11 @@
 #include "ui_shell.hpp"
 #include "fb_server.hpp"
 
+extern "C" void glue_encoder_set_voice(bool);
+extern "C" void glue_encoder_set_wake(bool);
+extern "C" void glue_encoder_set_paused(bool);
+extern "C" void glue_set_chime_enabled(bool);
+
 static const char *TAG = "smoke08";
 
 using namespace esp_brookesia;
@@ -133,8 +138,17 @@ extern "C" void app_main(void)
             .on_media_prev = []() { music_player_08::play_prev(); },
             .on_media_toggle = []() { music_player_08::toggle_play_pause(); },
             .on_media_next = []() { music_player_08::play_next(); },
-            .on_mic_mute_toggle = nullptr,
-            .on_ducking_toggle = nullptr,
+            .on_mic_mute_toggle = [](bool muted) {
+                glue_encoder_set_paused(muted);
+                glue_encoder_set_wake(!muted);
+                if (muted) glue_encoder_set_voice(false);
+            },
+            .on_ducking_toggle = [](bool on) {
+                music_player_08::set_voice_ducking(on);
+            },
+            .on_chime_toggle = [](bool on) {
+                glue_set_chime_enabled(on);
+            },
         };
         if (ui_shell::init(disp, zh_font, std::move(ui_actions))) {
             vTaskDelay(pdMS_TO_TICKS(150));
@@ -196,27 +210,14 @@ extern "C" void app_main(void)
     auto rm = mgr.call_function_sync("SetChatMode", pm, 10000);
     ESP_LOGI(TAG, "SetChatMode(HalfDuplex): success=%d err=%s", rm.success, rm.error_message.c_str());
 
-    // 6b. 激活目标 agent（启动 XiaoZhi 服务 + 云端激活/连接）
+    // 6b. 激活目标 agent（启动 XiaoZhi 服务，但不先 Start 云端会话）
     service::FunctionParameterMap pa;
     pa["Action"] = std::string("Activate");
     auto ra = mgr.call_function_sync("TriggerGeneralAction", pa, 60000);
     ESP_LOGI(TAG, "TriggerGeneralAction(Activate): success=%d err=%s",
              ra.success, ra.error_message.c_str());
 
-    // 6c. 启动会话（云端连接 + 唤醒监听）
-    service::FunctionParameterMap ps;
-    ps["Action"] = std::string("Start");
-    auto rs = mgr.call_function_sync("TriggerGeneralAction", ps, 60000);
-    ESP_LOGI(TAG, "TriggerGeneralAction(Start): success=%d err=%s",
-             rs.success, rs.error_message.c_str());
-
-    // 6d. 进入 Slept 态（唤醒事件转发要求 Slept；否则首次唤醒被状态机吞掉）
-    service::FunctionParameterMap pz;
-    pz["Action"] = std::string("Sleep");
-    auto rz = mgr.call_function_sync("TriggerGeneralAction", pz, 15000);
-    ESP_LOGI(TAG, "TriggerGeneralAction(Sleep): success=%d err=%s", rz.success, rz.error_message.c_str());
-
-    // 7. 等 XiaoZhi 服务启动（目标绑定触发），MCP 暴露播放服务函数（参数名 ServiceName/FunctionNames）
+    // 7. 等 XiaoZhi 服务激活就绪后、Start 会话之前注册全部 MCP 工具（对齐官方 chatbot 顺序，避免首轮漏工具）
     auto &xz = agent::XiaoZhi::get_instance();
     for (int i = 0; i < 90 && !xz.is_running(); ++i) vTaskDelay(pdMS_TO_TICKS(1000));
     ESP_LOGI(TAG, "XiaoZhi service running=%d", xz.is_running());
@@ -236,6 +237,19 @@ extern "C" void app_main(void)
     music_player_08::init_service();
     music_player_08::register_mcp_tools();
 
+    // 6c. 启动会话（云端连接 + 唤醒监听）
+    service::FunctionParameterMap ps;
+    ps["Action"] = std::string("Start");
+    auto rs = mgr.call_function_sync("TriggerGeneralAction", ps, 60000);
+    ESP_LOGI(TAG, "TriggerGeneralAction(Start): success=%d err=%s",
+             rs.success, rs.error_message.c_str());
+
+    // 6d. 进入 Slept 态（唤醒事件转发要求 Slept；否则首次唤醒被状态机吞掉）
+    service::FunctionParameterMap pz;
+    pz["Action"] = std::string("Sleep");
+    auto rz = mgr.call_function_sync("TriggerGeneralAction", pz, 15000);
+    ESP_LOGI(TAG, "TriggerGeneralAction(Sleep): success=%d err=%s", rz.success, rz.error_message.c_str());
+
     // 7b. 本地 AudioPlayback 与 AgentManager 联动 + 语音 UI 快照更新（异步/无阻塞）
     static std::atomic<bool> g_local_playing{false};
     // 本轮对话门控：只有「小智先开口之后用户再说的话」才算有效输入。
@@ -243,6 +257,7 @@ extern "C" void app_main(void)
     // 故不能一见用户文本就放行 Sleep，否则问候语后的第一个 TTS 句间停顿就会掐断对话。
     static std::atomic<bool> g_agent_spoke_this_turn{false};
     static std::atomic<bool> g_user_spoke_after_agent{false};
+    static std::atomic<bool> g_agent_stopped{false};
     static service::EventSignalConnection playback_state_conn;
     static service::EventSignalConnection agent_general_conn;
     static service::EventSignalConnection agent_speaking_conn;
@@ -288,7 +303,12 @@ extern "C" void app_main(void)
             if (it == items.end()) return;
             const auto *ev = std::get_if<std::string>(&it->second);
             if (!ev) return;
-            if (*ev == "Awake") {
+            if (*ev == "Started") {
+                g_agent_stopped.store(false);
+            } else if (*ev == "Stopped") {
+                g_agent_stopped.store(true);
+            } else if (*ev == "Awake") {
+                g_agent_stopped.store(false);
                 g_agent_spoke_this_turn.store(false);
                 g_user_spoke_after_agent.store(false);
                 ui_shell::set_voice_state(ui_shell::VoiceState::Listening);
@@ -297,6 +317,7 @@ extern "C" void app_main(void)
                    main 不再另发一套，消灭双头 Pause / 双头 Resume 与两套标志生命周期脱节。 */
                 music_player_08::on_agent_voice_state(true);
             } else if (*ev == "Slept") {
+                g_agent_stopped.store(false);
                 /* Resume 的唯一控制点在 music_backend::onXiaozhiTurnFinished()，三重门控：
                    无 pending 动作 && 本轮无播控动作 && 底层仍处 PAUSE。
                    main 只负责通知会话结束与 UI 落态，不再另发 Resume（消灭双头与口径打架）。 */
@@ -376,12 +397,35 @@ extern "C" void app_main(void)
 
     // 8. 心跳 + 内部 DMA 余量监控 + 延后 NVS 落盘 + 专辑封面同步
     int tick = 0;
+    int wifi_offline_ticks = 0;
+    int agent_stopped_ticks = 0;
     uint32_t last_cov_rev = 0;
     bool last_np_playing = false;
     std::string last_np_title, last_np_artist;
     while (true) {
         hermes_terminal_08::flush_pending_nvs();
         ui_shell::flush_pending_actions();
+        if (board_wifi_service_is_enabled() && !board_wifi_service_is_connected()) {
+            if (++wifi_offline_ticks >= 300) {
+                wifi_offline_ticks = 0;
+                ESP_LOGW(TAG, "Wi-Fi offline >30s, requesting selector reeval");
+                board_wifi_service_request_reeval();
+            }
+        } else {
+            wifi_offline_ticks = 0;
+        }
+        if (g_agent_stopped.load() && board_wifi_service_is_connected()) {
+            if (++agent_stopped_ticks >= 150) {
+                agent_stopped_ticks = 0;
+                ESP_LOGW(TAG, "XiaoZhi agent stopped while Wi-Fi online, attempting Start -> Sleep recovery");
+                auto rs2 = mgr.call_function_sync("TriggerGeneralAction", boost::json::object{{"Action", "Start"}}, 15000);
+                if (rs2.success) {
+                    mgr.call_function_async("TriggerGeneralAction", boost::json::object{{"Action", "Sleep"}});
+                }
+            }
+        } else {
+            agent_stopped_ticks = 0;
+        }
         if (tick % 3 == 0) {
             uint32_t cov_rev = 0;
             const uint8_t *cov_px = nullptr;

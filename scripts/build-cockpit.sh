@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# [DEPRECATED / 历史 0.6 归档脚本] 现役 v0.8.0 固件请改用 scripts/build.sh
 # 一键编译现役 Hermes 座舱固件（ESP-IDF v5.5.6）并自动执行仓外补丁校验与密钥 0 泄漏扫描
 set -euo pipefail
 

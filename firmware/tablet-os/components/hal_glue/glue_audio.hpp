@@ -99,6 +99,7 @@ private:
     void on_vad(bool speaking);
     void on_pcm(const int16_t *pcm, size_t samples);
     void ring_push(const uint8_t *data, size_t size);
+    void cleanup_resources();
 
     esp_brookesia::apps::XiaozhiAudioProcessor *proc_ = nullptr;
     void *opus_enc_ = nullptr;
@@ -113,6 +114,8 @@ private:
     std::atomic<bool> paused_{false};
     std::atomic<bool> wake_active_{false};
     std::atomic<bool> vad_speaking_{false};
+    std::atomic<bool> mic_exited_{true};
+    std::atomic<bool> enc_exited_{true};
 
     Callbacks cbs_;
     EncoderDynamicConfig cfg_;

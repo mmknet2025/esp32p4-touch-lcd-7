@@ -48,12 +48,12 @@ bash ~/workspace/esp32p4-touch-lcd-7/scripts/backup-to-nas.sh
 ## 3. 核心开发纪律与硬件红线
 
 1. **先对齐再动手 & 两轮熔断**：涉及架构、状态机或跨模块改动前先只读查证；同一 Bug 两轮未定位根因立即停手输出「卡壳简报」交用户外审。
-2. **工具链与补丁**：`firmware/tablet-os/` 绑定 **ESP-IDF v6.1.1**（`$HOME/.espressif/tools/activate_idf_v6.1.1.sh`）；`managed_components` 禁止直接提交进 git，**4 处必需补丁**由 `scripts/patch-deps.sh` 幂等托管 —— 其中 2 处是 `firmware/tablet-os/patches/` 下的 `.patch`（`0001` agent_manager 采样率重配、`0004` audio-player PAUSE→STOP→IDLE），另 2 处是脚本内联替换（`dev_lcd_touch_sub_i2c.c` I2C 50 ms、`periph_i2s.c` TX DMA 描述符 6→12）。
+2. **工具链与补丁**：`firmware/tablet-os/` 绑定 **ESP-IDF v6.1.1**（`$HOME/.espressif/tools/activate_idf_v6.1.1.sh`）；`managed_components` 禁止直接提交进 git，**5 处必需补丁**由 `scripts/patch-deps.sh` 幂等托管 —— 其中 2 处是 `firmware/tablet-os/patches/` 下的 `.patch`（`0001` agent_manager 采样率重配 v2 含 `is_decoder_running` 与采样率守卫、`0004` audio-player PAUSE→STOP→IDLE），2 处是脚本内联替换（`dev_lcd_touch_sub_i2c.c` I2C 50 ms、`periph_i2s.c` TX DMA 描述符 6→12），另 1 处为 IDF v6.1.1 `$IDF_PATH/components/esp_driver_ppa/src/ppa_srm.c` 12×128-bit FIFO 边界 `<` → `<=` 修复（`espressif/esp-idf#19462`）。
 3. **禁止密钥进 `.bin`**：`API_SERVER_KEY` / `DASHSCOPE_API_KEY` 只留主机 `~/.hermes/.env`，编译后必须通过 `Secret scan: 0 hits (OK)`。
 4. **分区与 Quad Flash 16 MB 门禁**：严禁改动 `partitions.csv` 或擦写 `nvs`/`storage`/`dict`；超过 16 MB 的 `dict` 分区（`0x1200000`）必须用 `esp_partition_read` 读入 PSRAM，禁止 `esp_partition_mmap`。
 5. **LVGL 9.6 线程安全与 PSRAM 栈**：后台服务回调禁止直调 `lv_*`（走状态快照 + `lv_timer` 或严格持 `board_display_lock`）；PSRAM 栈任务（含 LVGL 与 `fb_server`）严禁执行 Flash/NVS 读写操作。
 6. **内部 DMA 内存红线**：`firmware/tablet-os/CMakeLists.txt` 钉死 `BOARD_DISPLAY_LVGL_BUFFER_HEIGHT=20`；每次验收必查串口 `heartbeat: internal DMA`，确保稳态 `free >= 60 KB`、`largest >= 32 KB`。
-7. **汇报格式与归档门禁**：汇报严格走「**结论 → 实测数据/代码证据 → 下一步待确认项**」；重要里程碑先本地提交代码仓、归档 `.bin` + `SHA256SUMS` 至 `~/workspace/firmware-archive/`、同步 `~/Gulong_Vault` 并过双审计（`vault_audit_v2.py --live` 与 `vault-link-audit.py --all --strict`），最后跑 `scripts/backup-to-nas.sh`（未经明确指令不 `git push`）。
+7. **汇报格式与归档门禁**：汇报严格走「**结论 → 实测数据/代码证据 → 下一步待确认项**」；重要里程碑先本地提交代码仓、归档 `.bin` + `SHA256SUMS` 至 `~/workspace/firmware-archive/`、同步 `~/Gulong_Vault` 并过双审计（`vault-full-audit` 或 `vault_audit_v2.py --live` 与 `vault-link-audit --all --strict`），最后跑 `scripts/backup-to-nas.sh`（未经明确指令不 `git push`）。
 
 ---
 
@@ -74,6 +74,5 @@ bash ~/workspace/esp32p4-touch-lcd-7/scripts/backup-to-nas.sh
    - 官方板仓：<https://github.com/waveshareteam/ESP32-P4-WIFI6-Touch-LCD-X>（本机只读镜像 `upstream/board-repo/`）
 4. **LVGL 9.6 文档**：
    - <https://docs.lvgl.io/9.6/>
-5. **本机 `~/Gulong_Vault` 全套项目档案**：
-   - `40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/`：`DEV-GUIDE.md`、`manifest.md`、`firmware-components.md`、`ai-tooling.md`、`hermes-terminal-app.md`、`music-player-app.md`、`voice-stream-design.md`
-   - `40_Projects/ESP32-P4-Brookesia0.8-服务化/`：`manifest.md`、`architecture-decisions-and-plan.md`、`visionos-glass-ui-spec.md`、`phase2-implementation-audit.md`、`conversation-runtime-issue.md`、`phase3-app-integration-plan.md`、`spike1-dependency-validation.md`
+5. **本机 `~/Gulong_Vault` 全套项目档案**（Vault 2.2 已统一归并至 `40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/`）：
+   - `40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/`：`DEV-GUIDE.md`、`manifest.md`、`firmware-components.md`、`ai-tooling.md`、`hermes-terminal-app.md`、`music-player-app.md`（现役为 3-Tab 本地/网络/功能，无电台，4 个 `self.music.*` MCP 工具）、`voice-stream-design.md`、`architecture-decisions-and-plan.md`、`visionos-glass-ui-spec.md`

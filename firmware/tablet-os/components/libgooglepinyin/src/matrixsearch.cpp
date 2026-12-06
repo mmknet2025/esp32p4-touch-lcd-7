@@ -615,8 +615,8 @@ char16* MatrixSearch::get_candidate(size_t cand_id, char16 *cand_str,
   // For this case: the current sentence is a word only, and the user fixed it,
   // so the result will be fixed to the sentence space, and
   // lpi_total_ will be set to 0.
-  if (0 == lpi_total_) {
-    return get_candidate0(cand_str, max_len, NULL, false);
+  if (0 == lpi_total_ || cand_id >= lpi_total_) {
+    return (0 == lpi_total_) ? get_candidate0(cand_str, max_len, NULL, false) : NULL;
   }
 
   LemmaIdType id = lpi_items_[cand_id].id;
@@ -811,6 +811,9 @@ size_t MatrixSearch::choose(size_t cand_id) {
   } else {
     cand_id--;
   }
+
+  if (cand_id >= lpi_total_)
+    return 0;
 
   // 2. It is not the full sentence candidate.
   // Find the length of the candidate.

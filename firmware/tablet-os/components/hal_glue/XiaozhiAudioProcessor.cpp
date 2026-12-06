@@ -10,6 +10,7 @@
 #include <cstring>
 #include <utility>
 
+#include "board_audio.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_partition.h"
@@ -118,6 +119,7 @@ bool XiaozhiAudioProcessor::initialize()
         releaseResources();
         return false;
     }
+    feed_scratch_.reserve(feed_frames_.load() * INPUT_CHANNELS);
 
     xEventGroupClearBits(
         event_group_,
@@ -125,15 +127,14 @@ bool XiaozhiAudioProcessor::initialize()
             EVENT_TASK_EXITED
     );
 
-    BaseType_t created = xTaskCreatePinnedToCoreWithCaps(
+    BaseType_t created = board_psram_task_create(
         processingTaskEntry,
         "xiaozhi_afe",
         PROCESS_TASK_STACK_SIZE,
         this,
         PROCESS_TASK_PRIORITY,
         &processing_task_,
-        tskNO_AFFINITY,
-        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
+        tskNO_AFFINITY
     );
     if (created != pdPASS) {
         ESP_LOGE(TAG, "Failed to create AFE processing task");
@@ -190,10 +191,14 @@ bool XiaozhiAudioProcessor::shutdown()
         xEventGroupWaitBits(
             event_group_, EVENT_TASK_EXITED, pdFALSE, pdTRUE, portMAX_DELAY
         );
-        // The processing task gives this bit immediately before self-delete.
-        // Yield once so it can return from xEventGroupSetBits before the event
-        // group is released below.
-        vTaskDelay(1);
+        // The processing task gives this bit immediately before calling board_psram_task_exit().
+        // Yield 20ms so it enters vTaskSuspend before event_group_ is deleted.
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+
+    // Wait for any in-flight afe_iface_->feed() running outside input_mutex_.
+    for (int i = 0; i < 200 && active_feeds_.load(std::memory_order_acquire) > 0; ++i) {
+        vTaskDelay(pdMS_TO_TICKS(5));
     }
 
     // A feed call that observed the old ready state must finish before the AFE
@@ -202,6 +207,7 @@ bool XiaozhiAudioProcessor::shutdown()
         SemaphoreLock input_lock(input_mutex_);
         if (input_lock) {
             input_buffer_.clear();
+            feed_scratch_.clear();
         }
     }
     {
@@ -226,36 +232,54 @@ bool XiaozhiAudioProcessor::feed(
         return false;
     }
 
-    SemaphoreLock input_lock(input_mutex_);
-    if (!input_lock || !ready_.load() || shutting_down_.load() || !event_group_ ||
-            !afe_iface_ || !afe_data_) {
-        return false;
-    }
-
-    EventBits_t bits = xEventGroupGetBits(event_group_);
-    if ((bits & EVENT_ACTIVE) == 0 || (bits & EVENT_SHUTDOWN) != 0) {
-        return false;
-    }
-
-    const size_t sample_count = frame_count * INPUT_CHANNELS;
-    input_buffer_.insert(
-        input_buffer_.end(),
-        interleaved_pcm,
-        interleaved_pcm + sample_count
-    );
-
     const size_t feed_samples = feed_frames_.load() * INPUT_CHANNELS;
     if (feed_samples == 0) {
         return false;
     }
 
-    size_t consumed = 0;
-    while (input_buffer_.size() - consumed >= feed_samples) {
-        afe_iface_->feed(afe_data_, input_buffer_.data() + consumed);
-        consumed += feed_samples;
+    {
+        SemaphoreLock input_lock(input_mutex_);
+        if (!input_lock || !ready_.load() || shutting_down_.load() || !event_group_ ||
+                !afe_iface_ || !afe_data_) {
+            return false;
+        }
+
+        EventBits_t bits = xEventGroupGetBits(event_group_);
+        if ((bits & EVENT_ACTIVE) == 0 || (bits & EVENT_SHUTDOWN) != 0) {
+            return false;
+        }
+
+        const size_t sample_count = frame_count * INPUT_CHANNELS;
+        input_buffer_.insert(
+            input_buffer_.end(),
+            interleaved_pcm,
+            interleaved_pcm + sample_count
+        );
     }
-    if (consumed > 0) {
-        input_buffer_.erase(input_buffer_.begin(), input_buffer_.begin() + consumed);
+
+    while (true) {
+        const esp_afe_sr_iface_t *iface = nullptr;
+        esp_afe_sr_data_t *data = nullptr;
+        {
+            SemaphoreLock input_lock(input_mutex_);
+            if (!input_lock || !ready_.load() || shutting_down_.load() ||
+                    !afe_iface_ || !afe_data_ || input_buffer_.size() < feed_samples) {
+                break;
+            }
+            feed_scratch_.assign(
+                input_buffer_.begin(),
+                input_buffer_.begin() + feed_samples
+            );
+            input_buffer_.erase(
+                input_buffer_.begin(),
+                input_buffer_.begin() + feed_samples
+            );
+            iface = afe_iface_;
+            data = afe_data_;
+            active_feeds_.fetch_add(1, std::memory_order_acq_rel);
+        }
+        iface->feed(data, feed_scratch_.data());
+        active_feeds_.fetch_sub(1, std::memory_order_release);
     }
     return true;
 }
@@ -721,7 +745,7 @@ void XiaozhiAudioProcessor::processingTaskEntry(void *arg)
     if (processor->event_group_) {
         xEventGroupSetBits(processor->event_group_, EVENT_TASK_EXITED);
     }
-    vTaskDeleteWithCaps(nullptr);
+    board_psram_task_exit();
 }
 
 } // namespace esp_brookesia::apps

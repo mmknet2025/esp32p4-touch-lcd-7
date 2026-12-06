@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Port production MusicPlayer to brookesia08-smoke components/music_player_08/."""
+"""[DEPRECATED / 历史一次性迁移脚本，已完成迁移至 firmware/tablet-os/components/music_player_08/]
+Port production MusicPlayer to brookesia08-smoke components/music_player_08/."""
 
 from pathlib import Path
 import re

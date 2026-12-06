@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# [DEPRECATED / 历史 0.6 归档脚本] 现役 v0.8.0 固件请改用 scripts/flash.sh
 # 一键烧录现役 Hermes 座舱固件到 ESP32-P4（自动检测 /dev/ttyACM* 并切 dialout 组）
 # 用法: flash-cockpit.sh [--idf] [PORT]  （默认走 esptool @flash_app_args 秒烧；--idf 走 idf.py app-flash）
 set -euo pipefail

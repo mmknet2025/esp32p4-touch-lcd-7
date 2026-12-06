@@ -5,6 +5,9 @@
  */
 
 #include <string.h>
+#include <pthread.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -264,9 +267,17 @@ esp_err_t board_display_get_info(board_display_info_t *info)
     return ESP_OK;
 }
 
+static SemaphoreHandle_t s_bl_mtx = NULL;
+static pthread_once_t s_bl_mtx_once = PTHREAD_ONCE_INIT;
+static void init_bl_mtx(void)
+{
+    s_bl_mtx = xSemaphoreCreateMutex();
+}
+
 esp_err_t board_display_brightness_set(int brightness)
 {
     ESP_RETURN_ON_FALSE(s_backlight, ESP_ERR_INVALID_STATE, TAG, "Backlight is not initialized");
+    pthread_once(&s_bl_mtx_once, init_bl_mtx);
 
     if (brightness > 100) {
         brightness = 100;
@@ -275,9 +286,16 @@ esp_err_t board_display_brightness_set(int brightness)
     }
 
     const uint32_t duty = (uint32_t)brightness * s_backlight_duty_max / 100;
-    ESP_RETURN_ON_ERROR(ledc_set_duty(s_backlight->speed_mode, s_backlight->channel, duty), TAG, "Set LEDC duty failed");
-    ESP_RETURN_ON_ERROR(ledc_update_duty(s_backlight->speed_mode, s_backlight->channel), TAG, "Update LEDC duty failed");
-    s_brightness = brightness;
+    if (s_bl_mtx) xSemaphoreTake(s_bl_mtx, portMAX_DELAY);
+    esp_err_t err = ledc_set_duty(s_backlight->speed_mode, s_backlight->channel, duty);
+    if (err == ESP_OK) {
+        err = ledc_update_duty(s_backlight->speed_mode, s_backlight->channel);
+    }
+    if (err == ESP_OK) {
+        s_brightness = brightness;
+    }
+    if (s_bl_mtx) xSemaphoreGive(s_bl_mtx);
+    ESP_RETURN_ON_ERROR(err, TAG, "Set/Update LEDC duty failed");
     return ESP_OK;
 }
 

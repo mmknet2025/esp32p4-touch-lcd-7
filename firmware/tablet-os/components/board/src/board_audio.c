@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
 #include "freertos/queue.h"
+#include "freertos/task.h"
 #include "freertos/idf_additions.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
@@ -531,7 +532,10 @@ static void psram_reaper_task(void *arg)
     TaskHandle_t h = NULL;
     for (;;) {
         if (xQueueReceive(s_psram_reap_q, &h, portMAX_DELAY) == pdTRUE && h != NULL) {
-            vTaskDelay(pdMS_TO_TICKS(20));
+            for (int i = 0; i < 100 && eTaskGetState(h) != eSuspended; ++i) {
+                vTaskDelay(pdMS_TO_TICKS(5));
+            }
+            vTaskDelay(pdMS_TO_TICKS(10));
             vTaskDeleteWithCaps(h);
         }
     }
@@ -541,9 +545,14 @@ static void init_psram_reaper(void)
 {
     s_psram_reap_q = xQueueCreate(24, sizeof(TaskHandle_t));
     if (s_psram_reap_q) {
-        xTaskCreatePinnedToCoreWithCaps(
+        BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
             psram_reaper_task, "psram_reaper", 3072, NULL, 1, NULL, tskNO_AFFINITY,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (ok != pdPASS) {
+            ESP_LOGE(TAG, "Failed to create psram_reaper task");
+            vQueueDelete(s_psram_reap_q);
+            s_psram_reap_q = NULL;
+        }
     }
 }
 

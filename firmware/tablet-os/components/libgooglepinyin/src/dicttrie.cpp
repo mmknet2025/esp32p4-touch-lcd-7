@@ -498,9 +498,8 @@ MileStoneHandle DictTrie::extend_dict1(MileStoneHandle from_handle,
                 mile_stones_[mile_stones_pos_].mark_start =
                   parsing_marks_pos_;
               parsing_marks_pos_++;
+              ret_val++;
             }
-
-            ret_val++;
           }
           break;
         }  // for son_pos
@@ -508,7 +507,7 @@ MileStoneHandle DictTrie::extend_dict1(MileStoneHandle from_handle,
     }  // for h_pos
   }
 
-  if (ret_val > 0) {
+  if (ret_val > 0 && mile_stones_pos_ < kMaxMileStone) {
     mile_stones_[mile_stones_pos_].mark_num = ret_val;
     ret_handle = mile_stones_pos_;
     mile_stones_pos_++;
@@ -576,9 +575,8 @@ MileStoneHandle DictTrie::extend_dict2(MileStoneHandle from_handle,
                 mile_stones_[mile_stones_pos_].mark_start =
                   parsing_marks_pos_;
               parsing_marks_pos_++;
+              ret_val++;
             }
-
-            ret_val++;
           }
           break;
         }
@@ -586,7 +584,7 @@ MileStoneHandle DictTrie::extend_dict2(MileStoneHandle from_handle,
     }  // for ext_pos
   }  // for h_pos
 
-  if (ret_val > 0) {
+  if (ret_val > 0 && mile_stones_pos_ < kMaxMileStone) {
     mile_stones_[mile_stones_pos_].mark_num = ret_val;
     ret_handle = mile_stones_pos_;
     mile_stones_pos_++;
@@ -813,28 +811,26 @@ size_t DictTrie::get_lpis(const uint16* splid_str, uint16 splid_str_len,
       num_of_homo = (size_t)node_le0->num_of_homo;
       for (size_t homo_pos = 0; homo_pos < num_of_homo; homo_pos++) {
         size_t ch_pos = lma_num + homo_pos;
+        if (ch_pos >= max_lma_buf)
+          break;
         lma_buf[ch_pos].id =
             get_lemma_id(node_le0->homo_idx_buf_off + homo_pos);
         lma_buf[ch_pos].lma_len = 1;
         lma_buf[ch_pos].psb =
             static_cast<LmaScoreType>(ngram.get_uni_psb(lma_buf[ch_pos].id));
-
-        if (lma_num + homo_pos >= max_lma_buf - 1)
-          break;
       }
     } else {  // Get from LmaNodeGE1 nodes
       LmaNodeGE1* node_ge1 = node_to_ge1[node_pos];
       num_of_homo = (size_t)node_ge1->num_of_homo;
       for (size_t homo_pos = 0; homo_pos < num_of_homo; homo_pos++) {
         size_t ch_pos = lma_num + homo_pos;
+        if (ch_pos >= max_lma_buf)
+          break;
         size_t node_homo_off = get_homo_idx_buf_offset(node_ge1);
         lma_buf[ch_pos].id = get_lemma_id(node_homo_off + homo_pos);
         lma_buf[ch_pos].lma_len = splid_str_len;
         lma_buf[ch_pos].psb =
             static_cast<LmaScoreType>(ngram.get_uni_psb(lma_buf[ch_pos].id));
-
-        if (ch_pos >= max_lma_buf - 1)
-          break;
       }
     }
 

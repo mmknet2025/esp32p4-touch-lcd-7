@@ -77,7 +77,7 @@ static const esp_wifi_service_selector_cfg_t s_selector_policy = {
     .retry = {
         .scan_retry_ms = NULL,      /* NULL with scan_retry_num 0 keeps the built-in scan backoff */
         .scan_retry_num = 0,
-        .max_connect_retry = 3,
+        .max_connect_retry = 10,
     },
 };
 

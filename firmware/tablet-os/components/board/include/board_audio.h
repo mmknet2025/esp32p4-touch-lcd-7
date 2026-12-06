@@ -328,7 +328,7 @@ bool board_player_is_playing_by_path(const char *file_path);
 bool board_player_is_playing_by_index(file_iterator_instance_t *instance, int index);
 
 /**
- * @brief Play from an open FILE stream (e.g. PSRAM funopen() stream for download-while-playing or FM radio).
+ * @brief Play from an open FILE stream (e.g. PSRAM funopen() stream for download-while-playing).
  *        Ownership of fp transfers to audio_player on ESP_OK; caller closes on error.
  */
 esp_err_t board_player_play_stream(FILE *fp, const char *display_tag);
@@ -376,7 +376,6 @@ esp_err_t board_audio_write_tts_mono(const int16_t *pcm, size_t samples, uint32_
 /* Decoupled Xiaozhi MCP music tool dispatch table (registered by MusicPlayer, called by XiaozhiDeveloperTools) */
 typedef struct {
     bool (*search_and_download)(const char *query, char *reply_buf, size_t reply_cap);
-    bool (*play_radio)(const char *station_query, char *reply_buf, size_t reply_cap);
     bool (*play_local)(const char *query, char *reply_buf, size_t reply_cap);
     bool (*control)(const char *action, char *reply_buf, size_t reply_cap);
     bool (*list_local)(char *reply_buf, size_t reply_cap);

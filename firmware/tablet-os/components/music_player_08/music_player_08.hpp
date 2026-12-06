@@ -9,6 +9,7 @@ void init_service();
 bool register_mcp_tools();
 void on_audio_playback_state_changed(const std::string &state);
 void on_agent_voice_state(bool voice_active);
+void set_voice_ducking(bool enabled);
 bool has_pending_voice_action();
 bool has_music_action_this_turn();
 

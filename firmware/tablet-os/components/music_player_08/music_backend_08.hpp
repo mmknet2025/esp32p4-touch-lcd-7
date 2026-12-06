@@ -14,7 +14,6 @@ enum class SourceKind {
     NONE = 0,
     LOCAL,
     NET_STREAM_DL,
-    RADIO,
 };
 
 enum class PlayMode {
@@ -54,13 +53,6 @@ struct NetTrack {
     bool saved_local = false;
 };
 
-struct RadioStation {
-    std::string id;
-    std::string name;
-    std::string sub;
-    std::string url;
-};
-
 struct UiSnapshot {
     bool service_ready = false;
     bool sd_mounted = false;
@@ -77,7 +69,6 @@ struct UiSnapshot {
     size_t local_count = 0;
     int active_local_idx = -1;
     int active_net_idx = -1;
-    std::string active_radio_id;
 
     uint32_t played_ms = 0;
     uint32_t est_total_ms = 0;
@@ -95,7 +86,6 @@ struct UiSnapshot {
 
     uint32_t local_rev = 0;
     uint32_t net_rev = 0;
-    uint32_t radio_rev = 0;
     uint32_t cover_rev = 0;
     bool cover_has_art = false;
     bool search_busy = false;
@@ -109,6 +99,7 @@ bool isRunning();
 bool registerMcpTools();
 void onPlaybackStateChanged(const std::string &state);
 void onAgentVoiceState(bool voice_active);
+void setVoiceDuckingEnabled(bool enabled);
 bool hasPendingXzAction();
 bool hasMusicActionThisTurn();
 void noteExplicitStop();
@@ -121,7 +112,6 @@ void setUiVisible(bool visible);
 void consumeUiEvents(int &switch_tab, std::string &toast_msg, bool &toast_ok, bool &open_search);
 std::vector<LocalTrack> getLocalTracks();
 std::vector<NetTrack> getNetTracks();
-std::vector<RadioStation> getRadioStations();
 
 /* 本地扫描与删除 */
 void rescanLocal(bool allow_spiffs = true);
@@ -144,9 +134,5 @@ int getBrightness();
 /* 平板独立直连网络搜歌、存 TF 卡后播控 */
 void startSearchAsync(const std::string &query, bool auto_play_best = false);
 void startDownloadAndPlayNetTrack(int net_idx);
-
-/* 10 套平板直连 MP3 FM 电台 */
-void loadRadios();
-void playRadioById(const std::string &station_id);
 
 }  // namespace music_svc
