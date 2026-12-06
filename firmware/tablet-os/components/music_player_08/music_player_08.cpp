@@ -161,10 +161,6 @@ private:
     uint32_t last_cover_rev_ = 0xFFFFFFFF;
     int last_active_local_ = -2;
     int last_active_net_ = -2;
-    size_t last_tab_local_cnt_ = 0xFFFFFFFF;
-    int last_tab_dl_pct_ = -1;
-    int last_tab_vol_ = -1;
-    int last_tab_sleep_ = -1;
     int64_t last_vol_commit_us_ = 0;
     music_svc::DlState last_dl_state_ = music_svc::DlState::IDLE;
     int last_dl_idx_ = -1;
@@ -203,8 +199,6 @@ private:
     lv_obj_t *tab_tiles_[3] = {};
     lv_obj_t *tab_icos_[3] = {};
     lv_obj_t *tab_lbls_[3] = {};
-    lv_obj_t *tab_subs_[3] = {};
-    lv_obj_t *tab_pills_[3] = {};
 
     /* 右栏顶头 & 列表 & 实用面板 */
     lv_obj_t *right_title_lbl_ = nullptr;
@@ -267,10 +261,6 @@ bool MusicPlayer::run(void)
     last_cover_rev_ = 0xFFFFFFFF;
     last_active_local_ = -2;
     last_active_net_ = -2;
-    last_tab_local_cnt_ = 0xFFFFFFFF;
-    last_tab_dl_pct_ = -1;
-    last_tab_vol_ = -1;
-    last_tab_sleep_ = -1;
     last_vol_commit_us_ = 0;
     last_sleep_min_ = -1;
     last_bright_pct_ = -1;
@@ -460,15 +450,15 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
 
     voice_btn_ = nullptr;
 
-    /* --- 3.2 中段大封面艺术卡片 (480×472, y=78, r=22) —— 纯白珠光液态玻璃风格 --- */
+    /* --- 3.2 中段大封面艺术卡片 (480×528, y=76, r=22) —— 纯白珠光液态玻璃风格 --- */
     lv_obj_t *cover_card = make_glass(left_col, lv_color_hex(0xEEF4F9), 228, C_WHITE(), 245, 22, 1);
-    lv_obj_set_size(cover_card, 480, 472);
-    lv_obj_set_pos(cover_card, 0, 78);
+    lv_obj_set_size(cover_card, 480, 528);
+    lv_obj_set_pos(cover_card, 0, 76);
     lv_obj_set_style_bg_grad_color(cover_card, lv_color_hex(0xCBDCEB), 0);
     lv_obj_set_style_bg_grad_dir(cover_card, LV_GRAD_DIR_VER, 0);
     lv_obj_set_style_clip_corner(cover_card, true, 0);
 
-    /* 动态专辑封面底图层 (480×472)，无封面时自动隐藏并显示下方珠光唱片 */
+    /* 动态专辑封面底图层 (480×528)，无封面时自动隐藏并显示下方珠光唱片 */
     cover_img_ = lv_image_create(cover_card);
     lv_obj_set_size(cover_img_, music_svc::COVER_W, music_svc::COVER_H);
     lv_obj_set_pos(cover_img_, 0, 0);
@@ -480,17 +470,17 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
     /* 兜底珠光白玻璃唱片装饰组 */
     ring_group_ = lv_obj_create(cover_card);
     lv_obj_remove_style_all(ring_group_);
-    lv_obj_set_size(ring_group_, 480, 472);
+    lv_obj_set_size(ring_group_, 480, 528);
     lv_obj_set_pos(ring_group_, 0, 0);
     lv_obj_clear_flag(ring_group_, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
 
     lv_obj_t *neon_glow = make_glass(ring_group_, C_WHITE(), 165, C_WHITE(), LV_OPA_TRANSP, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_size(neon_glow, 264, 264);
-    lv_obj_set_pos(neon_glow, 196, 42);
+    lv_obj_set_pos(neon_glow, 196, 64);
 
     lv_obj_t *v_outer = make_glass(ring_group_, lv_color_hex(0xE6EFF7), 230, C_WHITE(), 245, LV_RADIUS_CIRCLE, 4);
     lv_obj_set_size(v_outer, 196, 196);
-    lv_obj_set_pos(v_outer, 230, 76);
+    lv_obj_set_pos(v_outer, 230, 98);
 
     lv_obj_t *v_mid = make_glass(v_outer, lv_color_hex(0xDAE6F2), 185, C_WHITE(), 235, LV_RADIUS_CIRCLE, 2);
     lv_obj_set_size(v_mid, 134, 134);
@@ -511,7 +501,7 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
     /* 封面底部信息带：默认奶白玻璃；有专辑大图时自动切换深色压暗衬底 */
     cover_scrim_ = make_glass(cover_card, C_WHITE(), 188, C_WHITE(), 235, 0, 1);
     lv_obj_set_size(cover_scrim_, 480, 144);
-    lv_obj_set_pos(cover_scrim_, 0, 328);
+    lv_obj_set_pos(cover_scrim_, 0, 384);
 
     source_badge_lbl_ = nullptr;
 
@@ -520,7 +510,7 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
     lv_obj_set_style_bg_grad_color(cplay_btn, lv_color_hex(0x475569), 0);
     lv_obj_set_style_bg_grad_dir(cplay_btn, LV_GRAD_DIR_VER, 0);
     lv_obj_set_size(cplay_btn, 72, 72);
-    lv_obj_set_pos(cplay_btn, 22, 368);
+    lv_obj_set_pos(cplay_btn, 22, 424);
     lv_obj_add_flag(cplay_btn, LV_OBJ_FLAG_CLICKABLE);
     cover_play_lbl_ = lv_label_create(cplay_btn);
     lv_label_set_text(cover_play_lbl_, LV_SYMBOL_PLAY);
@@ -537,7 +527,7 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
     lv_label_set_text(cover_count_lbl_, "LOCAL · 0 首");
     lv_obj_set_style_text_font(cover_count_lbl_, f, 0);
     lv_obj_set_style_text_color(cover_count_lbl_, lv_color_hex(0x475569), 0);
-    lv_obj_set_pos(cover_count_lbl_, 110, 354);
+    lv_obj_set_pos(cover_count_lbl_, 110, 410);
 
     cover_title_lbl_ = lv_label_create(cover_card);
     lv_label_set_text(cover_title_lbl_, "默认歌单");
@@ -545,7 +535,7 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
     lv_obj_set_width(cover_title_lbl_, 352);
     lv_obj_set_style_text_font(cover_title_lbl_, f, 0);
     lv_obj_set_style_text_color(cover_title_lbl_, C_TEXT_PRI(), 0);
-    lv_obj_set_pos(cover_title_lbl_, 110, 382);
+    lv_obj_set_pos(cover_title_lbl_, 110, 438);
 
     cover_now_lbl_ = lv_label_create(cover_card);
     lv_label_set_text(cover_now_lbl_, "点击曲目或搜索开始播放");
@@ -553,44 +543,32 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
     lv_obj_set_width(cover_now_lbl_, 352);
     lv_obj_set_style_text_font(cover_now_lbl_, f, 0);
     lv_obj_set_style_text_color(cover_now_lbl_, C_TEXT_SEC(), 0);
-    lv_obj_set_pos(cover_now_lbl_, 110, 414);
+    lv_obj_set_pos(cover_now_lbl_, 110, 470);
 
-    /* --- 3.3 左下 3 个大圆角玻璃方块 Tab (y=566, 3× 152×122, gap=12, r=20, 总宽 480) --- */
+    /* --- 3.3 左下 3 个极简玻璃方块 Tab (y=620 与右栏播控条齐平, 3× 152×68, gap=12, r=20) --- */
     static const char *TAB_ICONS[3] = {
         LV_SYMBOL_DIRECTORY, LV_SYMBOL_DOWNLOAD, LV_SYMBOL_SETTINGS
     };
     static const char *TAB_NAMES[3] = { "本地", "网络", "功能" };
-    static const char *TAB_SUBS[3]  = { "0 首", "QQ 320k", "音量 75%" };
     for (int i = 0; i < 3; ++i) {
         lv_obj_t *tile = make_glass(left_col, C_WHITE(), 24, C_WHITE(), 28, 20, 1);
-        lv_obj_set_size(tile, 152, 122);
-        lv_obj_set_pos(tile, i * (152 + 12), 566);
+        lv_obj_set_size(tile, 152, 68);
+        lv_obj_set_pos(tile, i * (152 + 12), 620);
         lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_user_data(tile, reinterpret_cast<void *>(static_cast<intptr_t>(i)));
+        lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(tile, 8, 0);
 
         lv_obj_t *ico = lv_label_create(tile);
         lv_label_set_text(ico, TAB_ICONS[i]);
-        lv_obj_set_style_text_font(ico, &lv_font_montserrat_26, 0);
+        lv_obj_set_style_text_font(ico, &lv_font_montserrat_20, 0);
         lv_obj_set_style_text_color(ico, C_TEXT_SEC(), 0);
-        lv_obj_align(ico, LV_ALIGN_TOP_MID, 0, 18);
 
         lv_obj_t *lbl = lv_label_create(tile);
         lv_label_set_text(lbl, TAB_NAMES[i]);
         lv_obj_set_style_text_font(lbl, f, 0);
         lv_obj_set_style_text_color(lbl, C_TEXT_SEC(), 0);
-        lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, 52);
-
-        lv_obj_t *sub = lv_label_create(tile);
-        lv_label_set_text(sub, TAB_SUBS[i]);
-        lv_obj_set_style_text_font(sub, f, 0);
-        lv_obj_set_style_text_color(sub, C_TEXT_MUTE(), 0);
-        lv_obj_set_style_text_opa(sub, 195, 0);
-        lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, 82);
-
-        lv_obj_t *pill = make_glass(tile, C_TEXT_PRI(), LV_OPA_COVER, C_TEXT_PRI(), 0, 2, 0);
-        lv_obj_set_size(pill, 36, 4);
-        lv_obj_align(pill, LV_ALIGN_BOTTOM_MID, 0, -6);
-        lv_obj_add_flag(pill, LV_OBJ_FLAG_HIDDEN);
 
         lv_obj_add_event_cb(tile, [](lv_event_t *e) {
             auto *self = static_cast<MusicPlayer *>(lv_event_get_user_data(e));
@@ -602,8 +580,6 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
         tab_tiles_[i] = tile;
         tab_icos_[i] = ico;
         tab_lbls_[i] = lbl;
-        tab_subs_[i] = sub;
-        tab_pills_[i] = pill;
     }
 
     /* ==================== 4. 右栏 (x=518, y=16, w=744, h=688) ==================== */
@@ -1133,11 +1109,6 @@ void MusicPlayer::switchTab(int tab)
         }
         if (tab_icos_[i]) lv_obj_set_style_text_color(tab_icos_[i], on ? C_TEXT_PRI() : C_WHITE(), 0);
         if (tab_lbls_[i]) lv_obj_set_style_text_color(tab_lbls_[i], on ? C_TEXT_PRI() : C_WHITE(), 0);
-        if (tab_subs_[i]) lv_obj_set_style_text_color(tab_subs_[i], on ? C_TEXT_SEC() : C_WHITE(), 0);
-        if (tab_pills_[i]) {
-            if (on) lv_obj_clear_flag(tab_pills_[i], LV_OBJ_FLAG_HIDDEN);
-            else lv_obj_add_flag(tab_pills_[i], LV_OBJ_FLAG_HIDDEN);
-        }
     }
 
     if (active_tab_ == 2) {
@@ -1586,35 +1557,6 @@ void MusicPlayer::onUiTick()
         rebuildNetList(snap);
     } else if (active_tab_ == 2) {
         updateToolsPanelState(snap);
-    }
-
-    /* 同步左下 3 Tab 动态副标题 */
-    if (tab_subs_[0] && snap.local_count != last_tab_local_cnt_) {
-        last_tab_local_cnt_ = snap.local_count;
-        char b0[24];
-        snprintf(b0, sizeof(b0), "%u 首", (unsigned)snap.local_count);
-        lv_label_set_text(tab_subs_[0], b0);
-    }
-    if (tab_subs_[1]) {
-        int dl_p = (snap.dl_state == music_svc::DlState::DOWNLOADING) ? snap.dl_percent : -1;
-        if (dl_p != last_tab_dl_pct_) {
-            last_tab_dl_pct_ = dl_p;
-            if (dl_p >= 0) {
-                char b1[24];
-                snprintf(b1, sizeof(b1), "下载 %d%%", dl_p);
-                lv_label_set_text(tab_subs_[1], b1);
-            } else {
-                lv_label_set_text(tab_subs_[1], "QQ 320k");
-            }
-        }
-    }
-    if (tab_subs_[2] && (snap.volume != last_tab_vol_ || snap.sleep_total_min != last_tab_sleep_)) {
-        last_tab_vol_ = snap.volume;
-        last_tab_sleep_ = snap.sleep_total_min;
-        char b2[24];
-        if (snap.sleep_total_min > 0) snprintf(b2, sizeof(b2), "定时 %d分", snap.sleep_total_min);
-        else snprintf(b2, sizeof(b2), "音量 %d%%", snap.volume);
-        lv_label_set_text(tab_subs_[2], b2);
     }
 
     /* 更新左侧封面卡片（标签 / 歌名 / 歌手） */

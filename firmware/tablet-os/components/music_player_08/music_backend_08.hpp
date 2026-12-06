@@ -8,7 +8,7 @@
 namespace music_svc {
 
 static constexpr int COVER_W = 480;
-static constexpr int COVER_H = 472;
+static constexpr int COVER_H = 528;
 
 enum class SourceKind {
     NONE = 0,
