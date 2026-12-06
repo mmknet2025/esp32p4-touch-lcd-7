@@ -1,7 +1,7 @@
 # AGENTS.md · ESP32-P4 平板开发库入口（`v0.8.0` 独立版）
 
 > 面向所有接入本仓库的智能体与开发者。当前正式版固件已收敛至本仓 **`firmware/tablet-os/`**（`p4-tablet-os v0.8.0`，ESP-IDF v6.1.1 + Brookesia 0.8 + VisionOS Glass UI）。
-> 知识库配套档案：`~/Gulong_Vault/40_Projects/ESP32-P4-Brookesia0.8-服务化/manifest.md`、`~/Gulong_Vault/40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/DEV-GUIDE.md`。
+> 知识库配套档案：`~/Gulong_Vault/40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/manifest.md`、`~/Gulong_Vault/40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/DEV-GUIDE.md`。
 
 ---
 

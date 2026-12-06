@@ -64,4 +64,4 @@ bash scripts/backup-to-nas.sh
 - **ESP Component Registry & 小智参考仓**：<https://components.espressif.com/> · <https://github.com/78/xiaozhi-esp32>
 - **LVGL 9.6 文档**：<https://docs.lvgl.io/9.6/>
 - **乐鑫官方 MCP 套件**：`espressif-docs`、`espressif-engineering`、`esp-idf-tools`（`idf.py mcp-server`）
-- **本机知识库归档**：`~/Gulong_Vault/40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/` 与 `~/Gulong_Vault/40_Projects/ESP32-P4-Brookesia0.8-服务化/`
+- **本机知识库归档**：`~/Gulong_Vault/40_Projects/ESP32-P4-WIFI6-Touch-LCD-7/`
