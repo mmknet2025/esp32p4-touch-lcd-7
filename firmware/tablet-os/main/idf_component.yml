@@ -10,8 +10,8 @@ dependencies:
   # 音频前端（胶水层包装的现役资产）
   espressif/esp_codec_dev: "2.0.0-beta5"
   espressif/esp-sr: "2.6.2"
-  espressif/esp_audio_codec: "2.6.2"
-  espressif/esp_audio_effects: "1.4.5"
+  espressif/esp_audio_codec: "2.7.0"
+  espressif/esp_audio_effects: "1.4.6"
   chmorgan/esp-audio-player: "2.0.1"
   # 网络链（与现役一致）
   espressif/esp_hosted: "3.1.0"

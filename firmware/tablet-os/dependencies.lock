@@ -297,7 +297,7 @@ dependencies:
       type: service
     version: 2.6.2
   espressif/esp_audio_codec:
-    component_hash: a5b9275af74247e3ce536d16a7080e4d77207a185b63e1bea368eb4d57176c2b
+    component_hash: 97643cfbc71e68b2bbf6aeaf91d1a5e385ece2accf94660710584c985dd3e1fc
     dependencies:
     - name: idf
       require: private
@@ -305,9 +305,9 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 2.6.2
+    version: 2.7.0
   espressif/esp_audio_effects:
-    component_hash: 93d14a226329ee4e6b3ccf6c6c49efdff563e03ab80df3ae21281c89d1ea02cc
+    component_hash: fee5de9f83ff3bae36b43b022c2aaadbd8127040876c35931fb70b4fb481ef1e
     dependencies:
     - name: espressif/gmf_fft
       registry_url: https://components.espressif.com
@@ -316,7 +316,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 1.4.5
+    version: 1.4.6
   espressif/esp_board_manager:
     component_hash: af9d7a914a5682933224358f79f1120d55e11f054eda0d015890718d50652252
     dependencies:
@@ -1104,6 +1104,6 @@ direct_dependencies:
 - espressif/usb_host_uac
 - idf
 - waveshare/waveshare_boards
-manifest_hash: 452158cfa90425e0628e5d3961e0a5598f602c963ea968d01ccaf9376456e1fd
+manifest_hash: 840fc28104c3182cf361d153b7781bdc1d925ac9c631fe298537a6d45e4b3758
 target: esp32p4
 version: 3.0.0
