@@ -26,3 +26,5 @@ dependencies:
   #   本机 HW H264 设备未启用，为将来开编码预置。
   espressif/usb_host_uac: "1.5.1"
   espressif/esp_h264: "1.5.1"
+  espressif/esp_lvgl_adapter: "0.8.0~1"
+  espressif/esp_sccb_intf: "1.0.1"
