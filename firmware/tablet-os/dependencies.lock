@@ -775,15 +775,15 @@ dependencies:
     - esp32s31
     version: 2.6.0
   espressif/esp_websocket_client:
-    component_hash: dc00233af846f3a744ada283a300e0d586040aadc3ee67361645ecdce4523672
+    component_hash: 5a1afd42ebf82269a50245fcc163c69e1b71b3c9d920836d8ddcc47cbadac398
     dependencies:
     - name: idf
       require: private
       version: '>=5.0'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
-    version: 1.8.0
+    version: 1.9.0
   espressif/esp_wifi_remote:
     component_hash: faa185898a843b9d7d0456e4094a3b5f1491a48ddd57ce0e5179e13ac6243f2c
     dependencies:
@@ -1098,6 +1098,7 @@ direct_dependencies:
 - espressif/esp_lcd_touch_gt911
 - espressif/esp_lvgl_adapter
 - espressif/esp_sccb_intf
+- espressif/esp_websocket_client
 - espressif/esp_wifi_remote
 - espressif/esp_wifi_service
 - espressif/esp_xiaozhi
@@ -1106,6 +1107,6 @@ direct_dependencies:
 - espressif/usb_host_uac
 - idf
 - waveshare/waveshare_boards
-manifest_hash: 186762cda841f9e74b9d3fcc74c8aa12c7ecb4b3527f8330100b17fb1a9d6eab
+manifest_hash: f3e134e43c8471349ed3cac2b1a405a016da256a6740d7d08925a9bc654ecea7
 target: esp32p4
 version: 3.0.0
