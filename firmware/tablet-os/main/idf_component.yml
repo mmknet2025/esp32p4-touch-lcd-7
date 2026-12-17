@@ -11,8 +11,8 @@ dependencies:
   espressif/mqtt: "1.2.0"
   # 2026-12-15 依赖审计：esp_websocket_client 1.8.0 → 1.9.0（esp_xiaozhi 传递约束 ^1.6.1，显式钉住升 lock）
   espressif/esp_websocket_client: "1.9.0"
-  # 音频前端（胶水层包装的现役资产）
-  espressif/esp_codec_dev: "2.0.0-beta5"
+  # 2026-12-17 依赖升级（用户批准 5）：esp_codec_dev 2.0.0-beta5 → 2.0.0-rc1
+  espressif/esp_codec_dev: "2.0.0-rc1"
   espressif/esp-sr: "2.6.2"
   espressif/esp_audio_codec: "2.7.0"
   espressif/esp_audio_effects: "1.4.6"
@@ -30,5 +30,7 @@ dependencies:
   #   本机 HW H264 设备未启用，为将来开编码预置。
   espressif/usb_host_uac: "1.5.1"
   espressif/esp_h264: "1.5.1"
+  # 2026-12-17 依赖升级（用户批准 6）：LVGL 9.6.0~1 → 9.6.1（传递依赖，显式钉住让 lock 跟随）
+  lvgl/lvgl: "9.6.1"
   espressif/esp_lvgl_adapter: "0.8.0~1"
   espressif/esp_sccb_intf: "1.0.1"

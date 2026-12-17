@@ -416,7 +416,7 @@ dependencies:
     - esp32s31
     version: 2.7.0
   espressif/esp_codec_dev:
-    component_hash: 59036ca9e5dccffef1c54ae28361536c87f0fbacad709d1c2192831b0111a2e5
+    component_hash: ead7d18e7a3f7388031b159ce44400cfbee6ae841d0ee454bf56d8413f0d9e77
     dependencies:
     - name: espressif/usb_host_uac
       registry_url: https://components.espressif.com
@@ -430,7 +430,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 2.0.0-beta5
+    version: 2.0.0-rc1
   espressif/esp_config_manager:
     component_hash: 31649a7f5cb319ed181b8f06b03d4872b161e2d4118ab8685458d49166bb263c
     dependencies: []
@@ -1038,7 +1038,7 @@ dependencies:
       type: idf
     version: 6.1.1
   lvgl/lvgl:
-    component_hash: 7d82410747bbfb319531449749e940f440f8414f041f9eaba13f0d1dd7f58cdd
+    component_hash: 86513f796e0ea4ffdff9f59463996e174aa76ffcd45ff2456f425db0ef6c722b
     dependencies:
     - name: espressif/freetype
       registry_url: https://components.espressif.com
@@ -1065,9 +1065,9 @@ dependencies:
       - if: idf_version >=5.5 && $CONFIG{LV_USE_LZ4} == True && $CONFIG{LV_USE_LZ4_INTERNAL} == False
       version: ^1.10.0
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
-    version: 9.6.0~1
+    version: 9.6.1
   waveshare/waveshare_boards:
     component_hash: c60aa25ac9588df33866d1aebaf078703f9b69796995ed5b5f61e8970a14cc7f
     dependencies:
@@ -1106,7 +1106,8 @@ direct_dependencies:
 - espressif/mqtt
 - espressif/usb_host_uac
 - idf
+- lvgl/lvgl
 - waveshare/waveshare_boards
-manifest_hash: f3e134e43c8471349ed3cac2b1a405a016da256a6740d7d08925a9bc654ecea7
+manifest_hash: 0d763d20f550f738a74009b052320fc3bab8f49f01d825becf8fbac8fa8184c5
 target: esp32p4
 version: 3.0.0
