@@ -29,6 +29,8 @@ dependencies:
   #   1.5.1 修 P4 h264bsdExtractNalUnit store-fault 与 DMA 复位挂总线；
   #   本机 HW H264 设备未启用，为将来开编码预置。
   espressif/usb_host_uac: "1.5.1"
+  # 2026-12-19 依赖升级（用户批准 3）：espressif/usb 1.6.1 → 1.7.0（usb_host_uac/uvc 传递约束允许，显式钉住让 lock 跟随）
+  espressif/usb: "1.7.0"
   espressif/esp_h264: "1.5.1"
   # 2026-12-17 依赖升级（用户批准 6）：LVGL 9.6.0~1 → 9.6.1（传递依赖，显式钉住让 lock 跟随）
   lvgl/lvgl: "9.6.1"
