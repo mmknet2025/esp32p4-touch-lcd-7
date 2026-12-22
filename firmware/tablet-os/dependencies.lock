@@ -217,7 +217,7 @@ dependencies:
       type: service
     version: 0.8.0
   espressif/eppp_link:
-    component_hash: c1369b37f2b0b427b198ae14e07e7547d3da92b95fe4dc7f949e5de560b35f21
+    component_hash: 37eec7e7e8316f530a9e5a5531339bf2c297540f57b1c1135158579434db45e1
     dependencies:
     - name: espressif/esp_serial_slave_link
       registry_url: https://components.espressif.com
@@ -227,9 +227,9 @@ dependencies:
       require: private
       version: '>=5.2'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
-    version: 1.1.6
+    version: 1.1.7
   espressif/esp-boost:
     component_hash: 332946a64356203e9443a3bae9cec93ef8aab6df37de2f61270c972f238f9b3f
     dependencies:
@@ -1087,6 +1087,7 @@ direct_dependencies:
 - espressif/brookesia_lib_utils
 - espressif/brookesia_mcp_utils
 - espressif/brookesia_service_audio
+- espressif/eppp_link
 - espressif/esp-sr
 - espressif/esp_audio_codec
 - espressif/esp_audio_effects
@@ -1109,6 +1110,6 @@ direct_dependencies:
 - idf
 - lvgl/lvgl
 - waveshare/waveshare_boards
-manifest_hash: 6e2a3d5861930b83e372531329ed1826ccd681290ed5564571fff3e9970564da
+manifest_hash: 28165947bda5030e88fa6c7e4070bae5c068c903e5cceac822be03ef8432cfee
 target: esp32p4
 version: 3.0.0

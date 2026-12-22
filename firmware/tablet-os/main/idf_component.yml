@@ -20,6 +20,8 @@ dependencies:
   # 网络链（与现役一致）
   espressif/esp_hosted: "3.1.0"
   espressif/esp_wifi_remote: "1.6.5"
+  # 2026-12-22 依赖升级（用户批准）：eppp_link 1.1.6 → 1.1.7（wifi_remote_over_eppp 传递约束 >=0.1，显式钉住让 lock 跟随）
+  espressif/eppp_link: "1.1.7"
   # 2026-12-04 依赖审计 A 批（用户批准）：三项约束已放行的升级
   # usb_host_uac 1.5.1：esp_codec_dev 钉 ^1.5.0 已放行；显式钉住防 lock 回退。
   #   本机 CONFIG_CODEC_UAC_SUPPORT 未开，属仓库整洁，无运行时收益。
