@@ -207,15 +207,15 @@ dependencies:
       type: service
     version: 0.5.3
   espressif/dl_fft:
-    component_hash: 965be7152132b365061abf5fc5fc7b85e525f73b94a204cdda61cfe9572c0d77
+    component_hash: 9b7287ae3e8a23ec55b7ce325cdbf9f9c06243eacacbea77235220ca95f30ca0
     dependencies:
     - name: idf
       require: private
       version: '>=5.0'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
-    version: 0.8.0
+    version: 0.8.1
   espressif/eppp_link:
     component_hash: 37eec7e7e8316f530a9e5a5531339bf2c297540f57b1c1135158579434db45e1
     dependencies:
@@ -1087,6 +1087,7 @@ direct_dependencies:
 - espressif/brookesia_lib_utils
 - espressif/brookesia_mcp_utils
 - espressif/brookesia_service_audio
+- espressif/dl_fft
 - espressif/eppp_link
 - espressif/esp-sr
 - espressif/esp_audio_codec
@@ -1110,6 +1111,6 @@ direct_dependencies:
 - idf
 - lvgl/lvgl
 - waveshare/waveshare_boards
-manifest_hash: 28165947bda5030e88fa6c7e4070bae5c068c903e5cceac822be03ef8432cfee
+manifest_hash: 64aff1a6f1c466cae90644371cf6d4f4da98dfa435920e2ed7d843a64ed756b9
 target: esp32p4
 version: 3.0.0
