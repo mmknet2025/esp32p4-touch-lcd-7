@@ -1069,16 +1069,19 @@ dependencies:
       type: service
     version: 9.6.1
   waveshare/waveshare_boards:
-    component_hash: c60aa25ac9588df33866d1aebaf078703f9b69796995ed5b5f61e8970a14cc7f
+    component_hash: e1c805b280cecd4bfc12e0c76b2e25c5d76b7deee917fd61518c9cb86d714874
     dependencies:
     - name: espressif/esp_board_manager
       registry_url: https://components.espressif.com
       require: private
       version: '>=0.7.5'
+    - name: idf
+      require: private
+      version: '>=6.1.1'
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 0.3.9
+    version: 0.4.1
 direct_dependencies:
 - 78/xiaozhi-fonts
 - chmorgan/esp-audio-player
@@ -1111,6 +1114,6 @@ direct_dependencies:
 - idf
 - lvgl/lvgl
 - waveshare/waveshare_boards
-manifest_hash: 64aff1a6f1c466cae90644371cf6d4f4da98dfa435920e2ed7d843a64ed756b9
+manifest_hash: 08b73de2e7a6873279e83bded10705ed7ec1512e394b5bf15709b1e2ee0b331a
 target: esp32p4
 version: 3.0.0
