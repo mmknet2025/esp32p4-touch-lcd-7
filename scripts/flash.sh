@@ -2,6 +2,7 @@
 # 烧录 ESP32-P4 Tablet OS v0.8.0 app 槽（仅写 0x200000，保留 NVS / Wi-Fi / 词典分区）
 # 用法: flash.sh [PORT]
 set -euo pipefail
+unset PYTHONPATH
 
 if [ -n "${1:-}" ]; then
     PORT="$1"

@@ -2,6 +2,7 @@
 # 无复位 2,000,000 bps 串口监控（dtr=False, rts=False）
 # 用法: monitor.sh [PORT] [LOG_FILE]
 set -euo pipefail
+unset PYTHONPATH
 
 if [ -n "${1:-}" ]; then
     PORT="$1"

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
+unset PYTHONPATH
 # 编译 Brookesia 0.8 (IDF v6.1.1) 冒烟/服务化工程，并执行补丁校验与密钥扫描
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SMOKE_DIR="${SMOKE_DIR:-$REPO_ROOT/upstream/board-repo/examples/smoke/brookesia08-smoke}"
 IDF61_ACTIVATE="${IDF61_ACTIVATE:-$HOME/.espressif/tools/activate_idf_v6.1.1.sh}"
 
@@ -20,7 +21,7 @@ if [ ! -f sdkconfig ] || [ ! -d managed_components ]; then
 fi
 
 echo ">>> Applying & verifying 0.8 managed_components patches..."
-bash "$REPO_ROOT/scripts/patch-smoke08-deps.sh"
+bash "$REPO_ROOT/scripts/legacy/patch-smoke08-deps.sh"
 
 echo ">>> Building brookesia08-smoke..."
 idf.py build

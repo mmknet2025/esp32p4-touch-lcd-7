@@ -96,9 +96,10 @@ static const char *find_header_value(const char *req, const char *name_with_colo
 static bool token_ok(const char *req)
 {
     const size_t want = strlen(FB_SERVER_TOKEN);
-    /* 1) 查询参数：GET /fb.raw?token=xxx */
+    /* 1) 查询参数：仅在首行请求行内匹配 GET /fb.raw?token=xxx，防请求头伪造绕过 */
+    const char *line_end = strstr(req, "\r\n");
     const char *q = strstr(req, "token=");
-    if (q) {
+    if (q && (!line_end || q < line_end)) {
         q += 6;
         size_t n = strcspn(q, " &\r\n");
         if (n == want && strncmp(q, FB_SERVER_TOKEN, n) == 0) {
@@ -123,7 +124,7 @@ static void fb_server_task(void *arg)
     int srv = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
     if (srv < 0) {
         ESP_LOGE(TAG, "socket failed: errno=%d", errno);
-        vTaskDelete(nullptr);
+        vTaskDeleteWithCaps(nullptr);
         return;
     }
 
@@ -138,13 +139,13 @@ static void fb_server_task(void *arg)
     if (bind(srv, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
         ESP_LOGE(TAG, "bind(:%u) failed: errno=%d", port, errno);
         close(srv);
-        vTaskDelete(nullptr);
+        vTaskDeleteWithCaps(nullptr);
         return;
     }
     if (listen(srv, 2) != 0) {
         ESP_LOGE(TAG, "listen failed: errno=%d", errno);
         close(srv);
-        vTaskDelete(nullptr);
+        vTaskDeleteWithCaps(nullptr);
         return;
     }
 

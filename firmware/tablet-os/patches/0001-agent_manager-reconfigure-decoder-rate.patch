@@ -1,13 +1,18 @@
 --- a/managed_components/espressif__brookesia_agent_manager/include/brookesia/agent_manager/base.hpp
 +++ b/managed_components/espressif__brookesia_agent_manager/include/brookesia/agent_manager/base.hpp
-@@ -117,6 +117,19 @@
+@@ -117,6 +117,24 @@
      }
  
  protected:
-+    // TTS decoder 动态速率：按云端协商采样率重配（上行 encoder 不变）；agent_xiaozhi AUDIO_CHANNEL_OPENED 调用
++    // TTS decoder 动态速率：按云端协商采样率重配（v3: 增采样率范围与未运行守卫）
 +    bool reconfigure_decoder_rate(uint32_t rate)
 +    {
-+        if (is_decoder_started() && audio_config_.decoder.general.sample_rate == rate) return true;
++        if (rate < 8000 || rate > 48000) return false;
++        if (!is_decoder_started()) {
++            audio_config_.decoder.general.sample_rate = rate;
++            return true;
++        }
++        if (audio_config_.decoder.general.sample_rate == rate) return true;
 +        uint32_t prev_rate = audio_config_.decoder.general.sample_rate;
 +        audio_config_.decoder.general.sample_rate = rate;
 +        stop_audio_decoder();

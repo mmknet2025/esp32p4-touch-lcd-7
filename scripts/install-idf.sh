@@ -23,7 +23,8 @@ else
   git clone -b "$IDF_VER" --depth 1 https://github.com/espressif/esp-idf.git "$IDF_DIR" || {
     echo "GITHUB DIRECT FAILED, retry via jihulab mirror"
     rm -rf "$IDF_DIR"
-    git clone -b "$IDF_VER" --depth 1 https://jihulab.com/esp-mirror/espressif/esp-idf.git "$IDF_DIR"
+    env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY \
+      git -c http.proxy= -c https.proxy= clone -b "$IDF_VER" --depth 1 https://jihulab.com/esp-mirror/espressif/esp-idf.git "$IDF_DIR"
   }
 fi
 echo "clone done: $(git -C "$IDF_DIR" rev-parse --short HEAD)"

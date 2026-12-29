@@ -14,6 +14,7 @@ void flush_pending_nvs();
 void set_on_close_callback(std::function<void()> cb);
 void set_on_minimize_callback(std::function<void()> cb);
 void set_on_open_music_callback(std::function<void()> cb);
+void set_on_volume_change_callback(std::function<void(int)> cb);
 bool show();
 void hide();
 bool is_visible();

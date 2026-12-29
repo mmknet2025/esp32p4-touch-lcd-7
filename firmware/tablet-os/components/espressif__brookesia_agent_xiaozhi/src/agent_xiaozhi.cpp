@@ -5,6 +5,7 @@
  */
 #include <expected>
 #include <cstdint>
+#include <mutex>
 extern "C" void glue_encoder_set_voice(bool);         // B2 语音处理时序
 extern "C" void glue_encoder_set_wake(bool);          // B2 唤醒词重武装
 extern "C" void glue_encoder_set_tts_speaking(bool);  // 播报期 strict 阈值 + 起播保护窗
@@ -40,6 +41,7 @@ constexpr uint32_t INTERRUPTED_SPEAKING_RESET_DELAY_MS = 1000;
 constexpr uint32_t OPEN_AUDIO_CHANNEL_DELAY_MS = 5000;
 
 namespace {
+static std::mutex keystore_nvs_mtx;
 static uint32_t keystore_nvs_handle_counter = 0;
 static std::map<uint32_t, std::string> keystore_nvs_nspace_map;
 static std::string keystore_nvs_nspace;
@@ -82,6 +84,7 @@ std::expected<std::string, std::string> make_keystore_key(std::string_view raw_k
 
 nvs_ops_handle_t get_keystore_nvs_handle_by_nspace(std::string nspace)
 {
+    std::lock_guard<std::mutex> lk(keystore_nvs_mtx);
     // Try to find the handle by name space
     for (auto &[counter, _nspace] : keystore_nvs_nspace_map) {
         if (_nspace == nspace) {
@@ -100,6 +103,7 @@ nvs_ops_handle_t get_keystore_nvs_handle_by_nspace(std::string nspace)
 
 std::string get_keystore_nspace_by_handle(nvs_ops_handle_t handle)
 {
+    std::lock_guard<std::mutex> lk(keystore_nvs_mtx);
     auto nspace = keystore_nvs_nspace_map.find(handle);
     if (nspace == keystore_nvs_nspace_map.end()) {
         BROOKESIA_LOGW("NVS handle not found, returning empty string");
@@ -746,7 +750,12 @@ bool XiaoZhi::on_wakeup()
     BROOKESIA_LOG_TRACE_GUARD_WITH_THIS();
 
     auto ret = esp_xiaozhi_chat_open_audio_channel(chat_handle_, nullptr, nullptr, 0);
-    BROOKESIA_CHECK_ESP_ERR_RETURN(ret, false, "Failed to open audio channel");
+    if (ret != ESP_OK) {
+        BROOKESIA_LOGE("Failed to open audio channel: %s", esp_err_to_name(ret));
+        glue_encoder_set_voice(false);
+        glue_encoder_set_wake(true);
+        return false;
+    }
 
     return true;
 }
@@ -952,7 +961,10 @@ bool XiaoZhi::on_agent_event(int32_t event_id)
         task_func = [this]() {
             BROOKESIA_LOG_TRACE_GUARD_WITH_THIS();
             cancel_interrupt_fallback_task();
-            if (is_general_action_running(GeneralAction::Sleep)) {
+            if (is_xiaozhi_started() && !is_general_action_running(GeneralAction::Stop) &&
+                (is_general_action_running(GeneralAction::Sleep) ||
+                 is_listening() || is_speaking() ||
+                 is_general_action_running(GeneralAction::WakeUp))) {
                 trigger_general_event(GeneralEvent::Slept);
             }
         };
@@ -1010,6 +1022,7 @@ bool XiaoZhi::on_chat_event(uint8_t event, void *event_data)
             BROOKESIA_LOG_TRACE_GUARD_WITH_THIS();
             cancel_interrupt_fallback_task();
             interrupting_speaking_.store(false);
+            set_speaking(true);                   // 先置 speaking 态，防微秒窗内唤醒被 Base 误丢弃
             glue_encoder_set_voice(false);        // B2 播报中：关语音处理（对齐生产 TTS_START）
             glue_encoder_set_tts_speaking(true);  // 先拉高 strict(0.65f) 并记起播时间戳
             glue_encoder_set_wake(true);          // 开启唤醒词：支持播报/云端音乐打断 + 保持 AEC 收敛

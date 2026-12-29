@@ -12,7 +12,7 @@
 - **VisionOS 空间玻璃桌面（`ui_shell`）**：`1280×720` 横屏、雪湖壁纸、右上角时钟 + 24px 统一字高日期星期 + 26px 温度、左侧垂直玻璃应用栏（支持点击桌面空白立即收回）、顶部统一控制中心（Wi-Fi 切换 / 亮度音量能量柱 / 硬件遥测翻转）、底部系统级语音胶囊、右下角紧凑音乐小卡（带 PSRAM 专辑封面同步）。
 - **双生产 App**：
   - `hermes_terminal_08`：三栏玻璃座舱（会话 / 2×3 指令卡 / 自动任务）+ 流式语音 PTT。
-  - `music_player_08`：本地 / 网路 / 电台 / 功能面板 + 硬件 JPEG 封面硬解 + 语音避让。
+  - `music_player_08`：3-Tab（本地 / 网络 / 功能）+ NAS QQ 320k 单源 + 硬件 JPEG 封面硬解 + 4 个 `self.music.*` MCP 工具 + 语音避让。
 - **共享组件与开发工具链**：`glass_ime_08`（1040px 浮层全拼/英文/数符输入法，含缺字过滤）+ `fb_server`（`:8080/fb.raw` 局域网按需帧缓冲截屏）。
 
 ---
@@ -24,8 +24,9 @@
 | `firmware/tablet-os/` | **现役正式版主工程 (`p4-tablet-os v0.8.0`, IDF v6.1.1)** |
 | `firmware/lvgl-starter/` | 点屏与触摸诊断基线工程 |
 | `firmware/colorbar/` | 纯 `esp_lcd` 色条隔离工程 |
-| `scripts/` | 构建、烧录、补丁、无复位串口监控、截屏、资产生成与 NAS 备份脚本 |
-| `docs/` | `architecture.md`、`visionos-glass-current.html` 及硬件/调试参考文档 |
+| `scripts/` | 现役 v0.8.0 构建、烧录、补丁、无复位串口监控、截屏、资产生成与 NAS 备份脚本（内聚 `unset PYTHONPATH`） |
+| `scripts/legacy/` | 历史 0.6 / smoke / 诊断工程归档脚本（`build-cockpit.sh`、`build-starter.sh`、`build-xiaozhi.sh` 等） |
+| `docs/` | `architecture.md`、`visionos-glass-current.html` 及硬件/调试参考文档（`2026-12-04-*.md` 为历史冻结排障快照） |
 | `upstream/board-repo/` | 只读上游镜像（git 忽略，保留出厂及 0.6 基线参照） |
 | `upstream-pin.txt` | 上游树的仓库地址与 commit pin（clone 指引，供 0.6 对照线复现） |
 
@@ -36,15 +37,15 @@
 > 注意：全量/重编译请使用 `systemd-run --user --collect --wait --property=MemoryMax=infinity`，避免默认 cgroup 4 GiB 内存限制触发 OOM。
 
 ```bash
-# 1. 编译 v0.8.0 正式版固件（自动激活 IDF v6.1.1、校验补丁、扫描密钥）
-systemd-run --user --collect --wait --property=MemoryMax=infinity \
+# 1. 编译 v0.8.0 正式版固件（自动清 PYTHONPATH、激活 IDF v6.1.1、校验补丁、扫描密钥）
+systemd-run --user --collect --wait --property=MemoryMax=infinity --property=UnsetEnvironment=PYTHONPATH \
   bash scripts/build.sh
 
 # 2. 烧录 0x200000 app 槽（保留 NVS / Wi-Fi / 词典分区）
-bash scripts/flash.sh /dev/ttyACM0
+env -u PYTHONPATH bash scripts/flash.sh /dev/ttyACM0
 
 # 3. 启动 2,000,000 bps 无复位串口监控
-bash scripts/monitor.sh /dev/ttyACM0
+env -u PYTHONPATH bash scripts/monitor.sh /dev/ttyACM0
 
 # 4. 局域网拉取实机帧缓冲画面（1280×720 PNG）
 python3 scripts/capture-screen.py

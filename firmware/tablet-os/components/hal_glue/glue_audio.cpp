@@ -37,6 +37,24 @@ static std::atomic<bool> g_local_playing{false};
 static std::atomic<bool> g_tts_speaking{false};
 static std::atomic<int64_t> g_playback_start_us{0};
 static std::atomic<bool> g_chime_enabled{true};
+static std::atomic<bool> g_user_mic_muted{false};   // 控制中心全局静音锁存（优先级最高）
+static std::atomic<bool> g_mic_borrowed{false};     // Hermes 终端临时借麦暂停
+static std::atomic<bool> g_desired_wake{true};      // 小智期望的唤醒词武装态
+
+static void sync_encoder_gate_locked()
+{
+    if (!g_active_enc) return;
+    const bool muted = g_user_mic_muted.load(std::memory_order_acquire);
+    const bool borrowed = g_mic_borrowed.load(std::memory_order_acquire);
+    const bool want_pause = muted || borrowed;
+    if (want_pause) {
+        g_active_enc->pause();
+        if (muted) g_active_enc->set_voice_processing(false);
+    } else {
+        g_active_enc->resume();
+    }
+    g_active_enc->set_wake_word(g_desired_wake.load(std::memory_order_acquire) && !want_pause);
+}
 
 static void sync_wake_strict()
 {
@@ -49,20 +67,31 @@ static void sync_wake_strict()
 extern "C" void glue_encoder_set_voice(bool on)
 {
     std::lock_guard<std::mutex> lk(g_enc_mtx);
-    if (g_active_enc) g_active_enc->set_voice_processing(on);
+    if (g_active_enc) {
+        g_active_enc->set_voice_processing(on && !g_user_mic_muted.load(std::memory_order_acquire));
+    }
 }
 extern "C" void glue_encoder_set_wake(bool on)
 {
+    g_desired_wake.store(on, std::memory_order_release);
     std::lock_guard<std::mutex> lk(g_enc_mtx);
-    if (g_active_enc) g_active_enc->set_wake_word(on);
+    sync_encoder_gate_locked();
 }
 extern "C" void glue_encoder_set_paused(bool paused)
 {
+    g_mic_borrowed.store(paused, std::memory_order_release);
     std::lock_guard<std::mutex> lk(g_enc_mtx);
-    if (g_active_enc) {
-        if (paused) g_active_enc->pause();
-        else g_active_enc->resume();
-    }
+    sync_encoder_gate_locked();
+}
+extern "C" void glue_set_user_mic_muted(bool muted)
+{
+    g_user_mic_muted.store(muted, std::memory_order_release);
+    std::lock_guard<std::mutex> lk(g_enc_mtx);
+    sync_encoder_gate_locked();
+}
+extern "C" bool glue_is_user_mic_muted(void)
+{
+    return g_user_mic_muted.load(std::memory_order_acquire);
 }
 extern "C" void glue_encoder_set_tts_speaking(bool on)
 {
@@ -420,11 +449,11 @@ bool Encoder::start(const EncoderDynamicConfig &config, Callbacks callbacks)
     {
         std::lock_guard<std::mutex> lk(g_enc_mtx);
         g_active_enc = this;
+        running_.store(true);
+        sync_encoder_gate_locked();
     }
     sync_wake_strict();
 
-    running_.store(true);
-    paused_.store(false);
     wake_active_.store(false);
 
     // 5. 采集任务 + 编码任务（PSRAM 栈；编码需 ~40KB）
@@ -603,7 +632,7 @@ void Encoder::cleanup_resources()
     if (opus_enc_) { esp_opus_enc_close(opus_enc_); opus_enc_ = nullptr; }
     if (pcm_q_) { vQueueDeleteWithCaps(pcm_q_); pcm_q_ = nullptr; }
     if (frame_ring_) { vRingbufferDeleteWithCaps(frame_ring_); frame_ring_ = nullptr; }
-    board_audio_set_duplex_48k_mode(false);
+    /* 保持 48kHz 全双工常驻：断连销毁 Encoder 不退双工重采样，防播歌变调与重连停 codec */
 }
 
 void Encoder::stop()

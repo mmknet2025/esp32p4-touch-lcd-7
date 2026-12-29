@@ -34,6 +34,9 @@ static int _vloume_intensity = CODEC_DEFAULT_VOLUME;
 static uint32_t _out_rate = CODEC_DEFAULT_SAMPLE_RATE;
 static uint32_t _out_bits = CODEC_DEFAULT_BIT_WIDTH;
 static i2s_slot_mode_t _out_ch = CODEC_DEFAULT_CHANNEL;
+static bool s_voice_duplex_open = false;
+static uint32_t s_voice_duplex_rate = 0;
+static uint32_t s_voice_duplex_bits = 0;
 static SemaphoreHandle_t audio_mutex;
 static SemaphoreHandle_t audio_out_mutex;
 static SemaphoreHandle_t audio_in_mutex;
@@ -188,6 +191,7 @@ static esp_err_t board_audio_deinit(void)
     record_dev_handle = NULL;
     update_codec_result(&ret, esp_board_manager_deinit_device_by_name(ESP_BOARD_DEVICE_NAME_AUDIO_ADC));
     update_codec_result(&ret, esp_board_manager_deinit_device_by_name(ESP_BOARD_DEVICE_NAME_AUDIO_DAC));
+    s_voice_duplex_open = false;
     _is_audio_init = false;
     return ret;
 }
@@ -292,6 +296,7 @@ esp_err_t board_codec_output_stop(void)
     ESP_RETURN_ON_ERROR(board_audio_output_lock(), TAG, "Lock playback codec failed");
     esp_err_t ret = esp_codec_dev_close(play_dev_handle);
     s_applied_volume = -1;
+    s_voice_duplex_open = false;
     board_audio_output_unlock();
     return ret == ESP_CODEC_DEV_OK ? ESP_OK : ret;
 }
@@ -433,6 +438,12 @@ esp_err_t board_codec_set_voice_fs(uint32_t rate, uint32_t bits_cfg)
     ESP_RETURN_ON_FALSE(play_dev_handle && record_dev_handle, ESP_ERR_INVALID_STATE, TAG, "Codec is not initialized");
     ESP_RETURN_ON_FALSE(codec_fs_supported(rate, bits_cfg), ESP_ERR_NOT_SUPPORTED, TAG, "ES8311 cannot clock %lu Hz / %lu-bit", (unsigned long)rate, (unsigned long)bits_cfg);
     ESP_RETURN_ON_ERROR(board_audio_lock(), TAG, "Lock voice codec reconfiguration failed");
+    if (s_voice_duplex_open && s_voice_duplex_rate == rate && s_voice_duplex_bits == bits_cfg &&
+        play_dev_handle && record_dev_handle) {
+        /* 已处于目标采样率全双工态：直接复用总线，严禁运行期 stop 强拆播放句柄 */
+        board_audio_unlock();
+        return ESP_OK;
+    }
     esp_err_t ret = board_codec_dev_stop();
     if (ret != ESP_OK) {
         board_audio_unlock();
@@ -485,6 +496,13 @@ esp_err_t board_codec_set_voice_fs(uint32_t rate, uint32_t bits_cfg)
     }
     if (ret != ESP_OK) {
         (void)board_codec_dev_stop();
+    } else {
+        _out_rate = rate;
+        _out_bits = bits_cfg;
+        _out_ch = I2S_SLOT_MODE_STEREO;
+        s_voice_duplex_open = true;
+        s_voice_duplex_rate = rate;
+        s_voice_duplex_bits = bits_cfg;
     }
     board_audio_unlock();
     return ret;
@@ -624,6 +642,7 @@ esp_err_t board_codec_dev_stop(void)
         update_codec_result(&ret, esp_codec_dev_close(play_dev_handle));
         s_applied_volume = -1;
     }
+    s_voice_duplex_open = false;
 
     board_audio_unlock();
     return ret;

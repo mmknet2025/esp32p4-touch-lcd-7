@@ -29,6 +29,7 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_http_client.h"
+#include "lwip/netdb.h"
 #include "lwip/sockets.h"
 #include "esp_wifi.h"
 #include "esp_timer.h"
@@ -294,8 +295,6 @@ static std::atomic<bool> s_voice_stop_rec{false};
 static std::atomic<bool> s_voice_ui{false};
 EXT_RAM_BSS_ATTR static char s_voice_transcript[600];
 static char s_voice_status[96] = "";
-static uint8_t *s_rec_pcm = nullptr;
-static size_t   s_rec_len = 0;
 static constexpr size_t VOICE_REC_CAP  = 30 * 16000 * 2;    /* 最长 30s 单声道 16bit（+44B WAV 头原地封装，免 4MB 播放缓冲） */
 
 
@@ -468,14 +467,18 @@ static bool hermes_chat(const char *prompt, char *out, size_t out_len)
         return false;
     }
     if (status != 200) {
-        snprintf(out, out_len, "[HTTP %d] %.600s", status, resp);
+        char resp_safe[601];
+        utf8_copy_safe(resp_safe, sizeof(resp_safe), resp);
+        snprintf(out, out_len, "[HTTP %d] %s", status, resp_safe);
         heap_caps_free(resp);
         return false;
     }
 
     cJSON *root = cJSON_Parse(resp);
     if (!root) {
-        snprintf(out, out_len, "[解析失败] %.600s", resp);
+        char resp_safe[601];
+        utf8_copy_safe(resp_safe, sizeof(resp_safe), resp);
+        snprintf(out, out_len, "[解析失败] %s", resp_safe);
         heap_caps_free(resp);
         return false;
     }
@@ -486,7 +489,9 @@ static bool hermes_chat(const char *prompt, char *out, size_t out_len)
         utf8_copy_safe(out, out_len, content->valuestring);
         ok = true;
     } else {
-        snprintf(out, out_len, "[无文本内容] %.400s", resp);
+        char resp_safe[401];
+        utf8_copy_safe(resp_safe, sizeof(resp_safe), resp);
+        snprintf(out, out_len, "[无文本内容] %s", resp_safe);
     }
     cJSON_Delete(root);
     heap_caps_free(resp);
@@ -554,7 +559,7 @@ static bool hermes_chat_stream(const char *prompt, char *out, size_t out_len)
     char session_copy[96];
     char api_key_copy[96];
     ht_lock();
-    snprintf(session_copy, sizeof(session_copy), "%s", s_active_session);
+    sanitize_token_id(s_active_session, session_copy, sizeof(session_copy));
     snprintf(api_key_copy, sizeof(api_key_copy), "%s", s_api_key);
     s_active_run_id[0] = '\0';
     ht_unlock();
@@ -681,23 +686,26 @@ static bool hermes_chat_stream(const char *prompt, char *out, size_t out_len)
             if (cJSON_IsString(d) && d->valuestring) stream_append_delta(d->valuestring);
         } else if (strcmp(cur_event, "tool.started") == 0) {
             const cJSON *tn = cJSON_GetObjectItemCaseSensitive(root, "tool_name");
+            char tn_safe[49];
+            utf8_copy_safe(tn_safe, sizeof(tn_safe), (cJSON_IsString(tn) && tn->valuestring) ? tn->valuestring : "tool");
             ht_lock();
-            snprintf(s_stream_tool, sizeof(s_stream_tool), "工具运行: %.48s…",
-                     (cJSON_IsString(tn) && tn->valuestring) ? tn->valuestring : "tool");
+            snprintf(s_stream_tool, sizeof(s_stream_tool), "工具运行: %s…", tn_safe);
             s_stream_dirty = true;
             ht_unlock();
         } else if (strcmp(cur_event, "tool.completed") == 0) {
             const cJSON *tn = cJSON_GetObjectItemCaseSensitive(root, "tool_name");
+            char tn_safe[49];
+            utf8_copy_safe(tn_safe, sizeof(tn_safe), (cJSON_IsString(tn) && tn->valuestring) ? tn->valuestring : "tool");
             ht_lock();
-            snprintf(s_stream_tool, sizeof(s_stream_tool), "工具完成: %.48s",
-                     (cJSON_IsString(tn) && tn->valuestring) ? tn->valuestring : "tool");
+            snprintf(s_stream_tool, sizeof(s_stream_tool), "工具完成: %s", tn_safe);
             s_stream_dirty = true;
             ht_unlock();
         } else if (strcmp(cur_event, "tool.failed") == 0) {
             const cJSON *tn = cJSON_GetObjectItemCaseSensitive(root, "tool_name");
+            char tn_safe[49];
+            utf8_copy_safe(tn_safe, sizeof(tn_safe), (cJSON_IsString(tn) && tn->valuestring) ? tn->valuestring : "tool");
             ht_lock();
-            snprintf(s_stream_tool, sizeof(s_stream_tool), "工具异常: %.48s",
-                     (cJSON_IsString(tn) && tn->valuestring) ? tn->valuestring : "tool");
+            snprintf(s_stream_tool, sizeof(s_stream_tool), "工具异常: %s", tn_safe);
             s_stream_dirty = true;
             ht_unlock();
         } else if (strcmp(cur_event, "assistant.completed") == 0) {
@@ -944,8 +952,20 @@ static void stream_abort_close(int sock)
 
 static int stream_connect()
 {
-    int sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock < 0) return -1;
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%d", CONFIG_HERMES_VOICE_PORT);
+    struct addrinfo hints = {};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = nullptr;
+    if (getaddrinfo(CONFIG_HERMES_TERMINAL_HOST, port_str, &hints, &res) != 0 || !res) {
+        return -1;
+    }
+    int sock = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (sock < 0) {
+        freeaddrinfo(res);
+        return -1;
+    }
     int one = 1;
     setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     struct timeval tv_conn = {};
@@ -953,11 +973,9 @@ static int stream_connect()
     tv_conn.tv_usec = 600000;   /* 局域网建连超时 600ms：在线秒连、离线快降级 */
     setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv_conn, sizeof(tv_conn));
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv_conn, sizeof(tv_conn));
-    struct sockaddr_in addr = {};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(CONFIG_HERMES_VOICE_PORT);
-    addr.sin_addr.s_addr = inet_addr(CONFIG_HERMES_TERMINAL_HOST);
-    if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    int conn_rc = connect(sock, res->ai_addr, res->ai_addrlen);
+    freeaddrinfo(res);
+    if (conn_rc < 0) {
         close(sock);
         return -1;
     }
@@ -1023,9 +1041,10 @@ static void voice_task(void *)
     bool music_suspended = false;
     bool own_codec = false;
     int16_t *tdm_buf = nullptr;
-    s_rec_pcm = (uint8_t *)heap_caps_malloc(44 + VOICE_REC_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *rec_pcm = (uint8_t *)heap_caps_malloc(44 + VOICE_REC_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    size_t rec_len = 0;
     do {
-        if (!s_rec_pcm) {
+        if (!rec_pcm) {
             ht_lock();
             snprintf(s_voice_status, sizeof(s_voice_status), "[内存不足]");
             ht_unlock();
@@ -1073,8 +1092,8 @@ static void voice_task(void *)
             break;
         }
         size_t stream_sent = 0;
-        s_rec_len = 0;
-        uint8_t *pcm_dst = s_rec_pcm + 44;
+        rec_len = 0;
+        uint8_t *pcm_dst = rec_pcm + 44;
         ht_lock();
         snprintf(s_voice_status, sizeof(s_voice_status), "%s", "收音中");
         ht_unlock();
@@ -1086,7 +1105,7 @@ static void voice_task(void *)
             bool speech_detected = false;
             int speech_run = 0;
             int silence_frames = 0;
-            while (!s_voice_stop_rec && s_rec_len < VOICE_REC_CAP - 320) {
+            while (!s_voice_stop_rec && rec_len < VOICE_REC_CAP - 320) {
                 size_t got = 0;
                 if (board_i2s_read(tdm_buf, tdm_bytes, &got, 100) != ESP_OK) break;
                 size_t got_frames = got / 8;
@@ -1094,23 +1113,23 @@ static void voice_task(void *)
                 int64_t abs_sum = 0;
                 size_t written_n = 0;
                 if (use_duplex_48k) {
-                    for (size_t i = 0; i < out_n && s_rec_len <= VOICE_REC_CAP - 2; ++i) {
+                    for (size_t i = 0; i < out_n && rec_len <= VOICE_REC_CAP - 2; ++i) {
                         const size_t base = (i * 3) * 4;
                         int32_t m1 = ((int32_t)tdm_buf[base + BOARD_MIC1_CHANNEL_INDEX] +
                                       2 * (int32_t)tdm_buf[base + 4 + BOARD_MIC1_CHANNEL_INDEX] +
                                       (int32_t)tdm_buf[base + 8 + BOARD_MIC1_CHANNEL_INDEX]) >> 2;
                         int16_t v = (int16_t)m1;
                         abs_sum += (v < 0) ? -(int64_t)v : (int64_t)v;
-                        pcm_dst[s_rec_len++] = (uint8_t)(v & 0xFF);
-                        pcm_dst[s_rec_len++] = (uint8_t)((v >> 8) & 0xFF);
+                        pcm_dst[rec_len++] = (uint8_t)(v & 0xFF);
+                        pcm_dst[rec_len++] = (uint8_t)((v >> 8) & 0xFF);
                         written_n++;
                     }
                 } else {
-                    for (size_t i = 0; i < out_n && s_rec_len <= VOICE_REC_CAP - 2; ++i) {
+                    for (size_t i = 0; i < out_n && rec_len <= VOICE_REC_CAP - 2; ++i) {
                         int16_t v = tdm_buf[i * 4 + BOARD_MIC1_CHANNEL_INDEX];
                         abs_sum += (v < 0) ? -(int64_t)v : (int64_t)v;
-                        pcm_dst[s_rec_len++] = (uint8_t)(v & 0xFF);
-                        pcm_dst[s_rec_len++] = (uint8_t)((v >> 8) & 0xFF);
+                        pcm_dst[rec_len++] = (uint8_t)(v & 0xFF);
+                        pcm_dst[rec_len++] = (uint8_t)((v >> 8) & 0xFF);
                         written_n++;
                     }
                 }
@@ -1136,7 +1155,9 @@ static void voice_task(void *)
                             if (speech_run >= 6) {
                                 speech_detected = true;
                                 silence_frames = 0;
+                                ht_lock();
                                 snprintf(s_voice_status, sizeof(s_voice_status), "收音中");
+                                ht_unlock();
                             }
                         } else if (avg_abs < hold_th) {
                             speech_run = 0;
@@ -1158,7 +1179,7 @@ static void voice_task(void *)
                     }
                 }
                 /* 每攒满 100ms（3200B）推一个 chunk；发送失败即发 RST 断流降级 */
-                while (streaming && s_rec_len - stream_sent >= 3200) {
+                while (streaming && rec_len - stream_sent >= 3200) {
                     if (stream_send_chunk(sock, pcm_dst + stream_sent, 3200) < 0) {
                         streaming = false;
                         stream_abort_close(sock);
@@ -1176,7 +1197,7 @@ static void voice_task(void *)
             board_codec_dev_stop();
             own_codec = false;
         }
-        if (stop_reason == 2 || s_rec_len < 6400) {   /* 无说话超时或 <0.2s 误触 */
+        if (stop_reason == 2 || rec_len < 6400) {   /* 无说话超时或 <0.2s 误触 */
             if (streaming) {
                 stream_send_all(sock, "0\r\n\r\n", 5);   /* 礼貌收尾，不读响应 */
                 close(sock);
@@ -1197,7 +1218,7 @@ static void voice_task(void *)
         /* 先把尾包与 EOF 发往语音桥接（局域网 <2ms），紧接着立刻恢复音乐并与 STT/Agent 并行 */
         bool stream_eof_sent = false;
         if (streaming) {
-            size_t rem = s_rec_len - stream_sent;
+            size_t rem = rec_len - stream_sent;
             if ((rem == 0 || stream_send_chunk(sock, pcm_dst + stream_sent, rem) == 0) &&
                 stream_send_all(sock, "0\r\n\r\n", 5) == 0) {
                 stream_eof_sent = true;
@@ -1234,10 +1255,10 @@ static void voice_task(void *)
         }
         if (!stream_ok) {
             /* 降级：原地写 44 字节 WAV 头整段上传（省掉 4MB s_play_wav 缓冲与 memcpy） */
-            wav_header(s_rec_pcm, (uint32_t)s_rec_len);
-            st = bridge_http("/voice", HTTP_METHOD_POST, s_rec_pcm, 44 + s_rec_len, "audio/wav", resp, 49152, 60000);
+            wav_header(rec_pcm, (uint32_t)rec_len);
+            st = bridge_http("/voice", HTTP_METHOD_POST, rec_pcm, 44 + rec_len, "audio/wav", resp, 49152, 60000);
         }
-        heap_caps_free(s_rec_pcm); s_rec_pcm = nullptr;
+        heap_caps_free(rec_pcm); rec_pcm = nullptr;
         if (st != 200) {
             ht_lock();
             char resp_safe[64];
@@ -1322,7 +1343,7 @@ static void voice_task(void *)
     } while (0);
 
     if (tdm_buf) { heap_caps_free(tdm_buf); tdm_buf = nullptr; }
-    if (s_rec_pcm) { heap_caps_free(s_rec_pcm); s_rec_pcm = nullptr; }
+    if (rec_pcm) { heap_caps_free(rec_pcm); rec_pcm = nullptr; }
     /* 兜底只清理本任务独占的 16k codec；48k 全双工模式下绝不关总线（否则会掐断已恢复的音乐） */
     if (own_codec) {
         board_codec_dev_stop();
@@ -1482,8 +1503,10 @@ static void http_read_task(void *arg)
     }
     if (!loaded) {
         ht_lock();
+        char name_safe[25];
+        utf8_copy_safe(name_safe, sizeof(name_safe), job_name);
         if (st == 404) {
-            snprintf(s_toast, sizeof(s_toast), "「%.24s」暂无产出存档", job_name);
+            snprintf(s_toast, sizeof(s_toast), "「%s」暂无产出存档", name_safe);
         } else {
             snprintf(s_toast, sizeof(s_toast), "[拉取产出失败 HTTP %d]", st);
         }
@@ -1512,8 +1535,10 @@ static void http_run_task(void *arg)
         char resp[256];
         int st = bridge_http("/cron/run", HTTP_METHOD_POST, body, strlen(body), "application/json", resp, sizeof(resp));
         ht_lock();
+        char name_safe[25];
+        utf8_copy_safe(name_safe, sizeof(name_safe), job_name);
         if (st == 200) {
-            snprintf(s_toast, sizeof(s_toast), "已触发「%.24s」· 切舱刷新看状态", job_name);
+            snprintf(s_toast, sizeof(s_toast), "已触发「%s」· 切舱刷新看状态", name_safe);
         } else {
             snprintf(s_toast, sizeof(s_toast), "[触发失败 HTTP %d]", st);
         }
@@ -1541,7 +1566,7 @@ static void http_sync_task(void *arg)
     char session_copy[96];
     ht_lock();
     snprintf(key_copy, sizeof(key_copy), "%s", s_api_key);
-    snprintf(session_copy, sizeof(session_copy), "%s", s_active_session);
+    sanitize_token_id(s_active_session, session_copy, sizeof(session_copy));
     ht_unlock();
 
     /* 0. 若 NVS/内存中尚未配置 api_key，先从局域网桥接 /config 拉取并写入 NVS（免固件明文存 key） */
@@ -1596,8 +1621,10 @@ static void http_sync_task(void *arg)
                 utf8_copy_safe(title_safe, 49, t_str);
                 snprintf(s_roam_list[idx].title, sizeof(s_roam_list[idx].title), "%s%s", prefix, title_safe);
                 int count_val = cJSON_IsNumber(mc) ? mc->valueint : 0;
+                char id_safe[19];
+                utf8_copy_safe(id_safe, sizeof(id_safe), id->valuestring);
                 snprintf(s_roam_list[idx].subtitle, sizeof(s_roam_list[idx].subtitle),
-                         "%d 条消息 · ID: %.18s", count_val, id->valuestring);
+                         "%d 条消息 · ID: %s", count_val, id_safe);
                 idx++;
             }
             /* 固定兜底项：平板独立会话 */
@@ -1797,6 +1824,11 @@ public:
         on_open_music_cb_ = std::move(cb);
     }
 
+    void setOnVolumeChangeCallback(std::function<void(int)> cb)
+    {
+        on_vol_cb_ = std::move(cb);
+    }
+
     bool back(void)
     {
         if (glass_ime_08::is_open()) {
@@ -1944,14 +1976,6 @@ private:
     lv_obj_t *kbd_          = nullptr;
     lv_obj_t *cand_bar_     = nullptr;   /* Google Pinyin 候选词栏（< + 6 候选词 + >） */
     lv_obj_t *py_code_lbl_  = nullptr;   /* 左侧琥珀色拼音状态/拼音码指示器（对齐 HTML #pyBuffer） */
-    bool      ime_cn_mode_  = true;
-    bool      predict_mode_ = false;     /* 选词后进入下一词联想模式 */
-    int       py_len_       = 0;         /* 当前拼音码长度 */
-    char      py_buf_[48]   = "";        /* 当前正在组词的拼音串（支持整句连打） */
-    size_t    cand_total_   = 0;
-    size_t    cand_page_    = 0;
-    char      cand_texts_[6][64] = {};
-    const char *cand_map_[9] = {"<", " ", " ", " ", " ", " ", " ", ">", ""};
     void      trimLogIfNeeded();
     void      stopActiveRun();
 
@@ -2012,14 +2036,15 @@ private:
     lv_obj_t *vol_slider_          = nullptr;
     lv_obj_t *vol_val_lbl_         = nullptr;
     lv_obj_t *vol_preset_btns_[5]  = {};
-    int       ui_bright_           = 85;
-    int       ui_vol_              = 75;
+    int       ui_bright_           = 80;
+    int       ui_vol_              = 80;
 
     lv_timer_t *poll_       = nullptr;
     std::atomic<bool> running_{false};
     std::atomic<bool> visible_{false};
     std::function<void()> on_min_cb_;
     std::function<void()> on_open_music_cb_;
+    std::function<void(int)> on_vol_cb_;
 
     void switchPane(int idx);
     void sendPrompt(const char *prompt);
@@ -2198,7 +2223,10 @@ void HermesTerminal::applyJobs()
 
 void HermesTerminal::startJobRead(int idx)
 {
-    if (s_read_busy || idx < 0 || idx >= s_jobs_count) return;
+    ht_lock();
+    int jcnt = s_jobs_count;
+    ht_unlock();
+    if (s_read_busy || idx < 0 || idx >= jcnt) return;
     s_read_busy = true;
     if (tool_label_) lv_label_set_text(tool_label_, "拉取产出全文…");
     if (spawn_psram_task(http_read_task, "hermes_read", 16384, (void *)(intptr_t)idx, 4) != pdPASS) {
@@ -2208,7 +2236,10 @@ void HermesTerminal::startJobRead(int idx)
 
 void HermesTerminal::startJobRun(int idx)
 {
-    if (s_run_busy || idx < 0 || idx >= s_jobs_count) return;
+    ht_lock();
+    int jcnt = s_jobs_count;
+    ht_unlock();
+    if (s_run_busy || idx < 0 || idx >= jcnt) return;
     s_run_busy = true;
     if (spawn_psram_task(http_run_task, "hermes_run", 12288, (void *)(intptr_t)idx, 4) != pdPASS) {
         s_run_busy = false;
@@ -2464,17 +2495,19 @@ void HermesTerminal::startVoice()
     s_voice_stop_rec = false;
     s_voice_state = VOICE_REC;
     s_voice_ui = false;
+    char vs_init[96];
     ht_lock();
     s_voice_transcript[0] = '\0';
     s_result[0] = '\0';
     s_active_run_id[0] = '\0';
     snprintf(s_voice_status, sizeof(s_voice_status), "收音中");
+    utf8_copy_safe(vs_init, sizeof(vs_init), s_voice_status);
     ht_unlock();
     step_green_pending_ = false;
     step_idle_pending_ = false;
     ptt_done_until_ms_ = 0;
     setStepState(1);   /* 收音仍属输入阶段：输入黄 */
-    if (status_label_) lv_label_set_text(status_label_, s_voice_status);
+    if (status_label_) lv_label_set_text(status_label_, vs_init);
     if (status_dot_) lv_obj_set_style_bg_color(status_dot_, COL_EMERALD, 0);
     if (tool_label_) lv_label_set_text(tool_label_, "语音直连 · 收音中");
     updatePttVisual(1);
@@ -2511,13 +2544,22 @@ void HermesTerminal::closeKeyboardModal()
 
 void HermesTerminal::refreshRoamCards()
 {
+    RoamSessionItem list_copy[4] = {};
+    char active_copy[96] = "";
+    int count_copy = 0;
+    ht_lock();
+    count_copy = std::min(s_roam_count, 4);
+    for (int i = 0; i < count_copy; ++i) list_copy[i] = s_roam_list[i];
+    snprintf(active_copy, sizeof(active_copy), "%s", s_active_session);
+    ht_unlock();
+
     for (int i = 0; i < 4; ++i) {
         if (!roam_cards_[i]) continue;
-        if (i < s_roam_count) {
+        if (i < count_copy) {
             lv_obj_remove_flag(roam_cards_[i], LV_OBJ_FLAG_HIDDEN);
-            lv_label_set_text(roam_titles_[i], s_roam_list[i].title);
-            lv_label_set_text(roam_subs_[i], s_roam_list[i].subtitle);
-            bool cur = (strcmp(s_roam_list[i].id, s_active_session) == 0);
+            lv_label_set_text(roam_titles_[i], list_copy[i].title);
+            lv_label_set_text(roam_subs_[i], list_copy[i].subtitle);
+            bool cur = (strcmp(list_copy[i].id, active_copy) == 0);
             lv_obj_set_style_bg_color(roam_cards_[i], cur ? COL_AMBER : COL_WHITE, 0);
             lv_obj_set_style_bg_opa(roam_cards_[i], cur ? 40 : 21, 0);
             lv_obj_set_style_border_color(roam_cards_[i], cur ? COL_AMBER : COL_WHITE, 0);
@@ -2568,8 +2610,10 @@ void HermesTerminal::selectRoamSession(int idx)
         lv_textarea_set_text(log_ta_, "");
     }
     if (tool_label_) {
+        char id_safe[33];
+        utf8_copy_safe(id_safe, sizeof(id_safe), sess_id);
         char buf[160];
-        snprintf(buf, sizeof(buf), "正在同步会话历史：%.32s …", s_active_session);
+        snprintf(buf, sizeof(buf), "正在同步会话历史：%s …", id_safe);
         lv_label_set_text(tool_label_, buf);
     }
     if (!s_sync_busy) {
@@ -2616,8 +2660,12 @@ void HermesTerminal::applyVolume(int pct)
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
     ui_vol_ = pct;
-    board_codec_volume_set(pct, nullptr);
-    board_codec_request_mute(pct == 0);
+    if (on_vol_cb_) {
+        on_vol_cb_(pct);
+    } else {
+        board_codec_volume_set(pct, nullptr);
+        board_codec_request_mute(pct == 0);
+    }
     if (vol_slider_ && lv_slider_get_value(vol_slider_) != pct) {
         lv_slider_set_value(vol_slider_, pct, LV_ANIM_OFF);
     }
@@ -3821,6 +3869,11 @@ void set_on_minimize_callback(std::function<void()> cb)
 void set_on_open_music_callback(std::function<void()> cb)
 {
     HermesTerminal::requestInstance()->setOnOpenMusicCallback(std::move(cb));
+}
+
+void set_on_volume_change_callback(std::function<void(int)> cb)
+{
+    HermesTerminal::requestInstance()->setOnVolumeChangeCallback(std::move(cb));
 }
 
 bool show()

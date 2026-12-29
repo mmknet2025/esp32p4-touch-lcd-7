@@ -29,7 +29,7 @@
 ## 3. 编译
 
 ```sh
-scripts/build-xiaozhi.sh     # 自动 source env61.sh、写入板型、set-target、build
+scripts/legacy/build-xiaozhi.sh     # 自动 source env61.sh、写入板型、set-target、build
 ```
 
 板型通过追加一份 defaults 注入（不改仓库文件）：
@@ -47,7 +47,7 @@ idf.py -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.esp32p4;sdkco
 ## 4. 烧录 / 配网 / 绑定
 
 ```sh
-sg dialout -c "bash -lc 'source scripts/env61.sh; cd ~/workspace/xiaozhi-esp32 && idf.py -p /dev/ttyACM0 flash'"
+bash -lc 'source scripts/env61.sh; cd ~/workspace/xiaozhi-esp32 && idf.py -p /dev/ttyACM0 flash'  # Omarchy 属组为 uucp（非旧 Ubuntu dialout）
 ```
 
 首次开机流程：
@@ -88,8 +88,8 @@ MQTT: UDP RTT: ~130 ms
 ## 7. 回滚到 LVGL 工程
 
 ```sh
-sg dialout -c "bash -lc 'source ~/workspace/esp32p4-touch-lcd-7/scripts/env.sh; \
-  cd ~/workspace/esp32p4-touch-lcd-7/firmware/lvgl-starter && idf.py -p /dev/ttyACM0 flash'"
+bash -lc 'source ~/workspace/esp32p4-touch-lcd-7/scripts/env.sh; \
+  cd ~/workspace/esp32p4-touch-lcd-7/firmware/lvgl-starter && idf.py -p /dev/ttyACM0 flash'
 ```
 
 两套固件互不干扰，只是覆盖 flash 里的内容。

@@ -955,12 +955,11 @@
                 <div id="mCoverTitle" style="position:absolute;left:110px;top:386px;width:352px;font-size:20px;font-weight:600;color:#0f172a;">默认歌单</div>
                 <div id="mCoverNow" style="position:absolute;left:110px;top:418px;width:352px;font-size:18px;color:#334155;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">点击曲目或搜索开始播放</div>
               </div>
-              <!-- 左下 4 个 Tab -->
+              <!-- 左下 3 个 Tab（本地 / 网络 / 功能，无电台） -->
               <div style="position:absolute;left:0;top:566px;width:480px;display:flex;gap:12px;">
                 <button class="m-tab-tile active" data-mtab="0"><span>📁</span><span>本地</span></button>
-                <button class="m-tab-tile" data-mtab="1"><span>⬇</span><span>网路</span></button>
-                <button class="m-tab-tile" data-mtab="2"><span>📻</span><span>电台</span></button>
-                <button class="m-tab-tile" data-mtab="3"><span>⚙</span><span>功能</span></button>
+                <button class="m-tab-tile" data-mtab="1"><span>⬇</span><span>网络</span></button>
+                <button class="m-tab-tile" data-mtab="2"><span>⚙</span><span>功能</span></button>
               </div>
             </div>
 
@@ -1293,7 +1292,7 @@
   function renderMusicList() {
     const area = $("mListArea");
     const tools = $("mToolsPanel");
-    if (S.musicTab === 3) {
+    if (S.musicTab === 2) {
       area.classList.add("hidden");
       tools.classList.remove("hidden");
       $("mRightTitle").textContent = "功能控制";
@@ -1330,7 +1329,7 @@
         area.appendChild(row);
       });
     } else if (S.musicTab === 1) {
-      $("mRightTitle").textContent = "网路歌曲";
+      $("mRightTitle").textContent = "网络歌曲";
       $("mRightSub").textContent = "平板独立直连搜歌 · 点击即边下边播存 TF 卡";
       NET_SONGS.forEach((t, i) => {
         const row = document.createElement("div");
@@ -1347,31 +1346,6 @@
           S.playing = true;
           S.curTitle = t.title;
           S.curArtist = t.artist;
-          S.musicRunning = true;
-          sync();
-        };
-        area.appendChild(row);
-      });
-    } else {
-      $("mRightTitle").textContent = "电台列表";
-      $("mRightSub").textContent = "平板直连 10 套国内 MP3 FM · 无需主机";
-      RADIOS.forEach((r, i) => {
-        const live = S.activeRadioId === r.id;
-        const row = document.createElement("div");
-        row.className = "m-row" + (live ? " active-net" : "");
-        row.innerHTML = `
-          <span style="width:24px;color:#0f172a;font-weight:600;">${i + 1}</span>
-          <div style="flex:1;min-width:0;">
-            <div style="font-size:18px;color:#0f172a;font-weight:600;">${r.name}</div>
-            <div style="font-size:15px;color:#475569;">${r.sub}</div>
-          </div>
-          <span style="font-size:15px;color:${live ? "#e11d48" : "#334155"};">${live ? "LIVE" : "▶"}</span>`;
-        row.onclick = () => {
-          S.activeRadioId = r.id;
-          S.activeLocalIdx = -1;
-          S.playing = true;
-          S.curTitle = r.name;
-          S.curArtist = "FM 直播";
           S.musicRunning = true;
           sync();
         };

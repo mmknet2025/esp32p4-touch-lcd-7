@@ -30,6 +30,7 @@ void play_prev();
 void set_volume(int vol);
 void set_brightness(int pct);
 bool get_now_playing(bool &playing, std::string &title, std::string &artist);
-bool get_cover_art(uint32_t &rev, const uint8_t *&rgb565, int &w, int &h);
+bool get_cover_art(uint32_t &rev, const uint8_t *&rgb565, int &w, int &h, int *out_slot = nullptr);
+void release_shell_cover_slot();
 
 }  // namespace music_player_08

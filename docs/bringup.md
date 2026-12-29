@@ -1,5 +1,7 @@
 # 首次上板检查清单
 
+> **适用范围说明**：以下编译步骤针对早期诊断工程 `firmware/lvgl-starter`（IDF v5.5.6）；现役主工程 `firmware/tablet-os` 请直接运行 `scripts/build.sh`（IDF v6.1.1）。
+
 顺序不能乱：跳过 revision 判定直接烧官方镜像，黑屏时无法区分「版本不匹配」和「屏型号错」。
 
 ## 0. 前置
@@ -65,7 +67,7 @@ idf.py -p /dev/ttyACM0 flash monitor        # 退出 monitor: Ctrl+]
 | --- | --- |
 | 完全黑屏、串口有日志 | 屏型号宏选错（选成 8/10.1 的 JD9365）、排线 |
 | 完全黑屏、串口无日志 | revision 不匹配、电源开关没拨 ON |
-| 花屏 / 撕裂 | 帧缓冲数、PSRAM 速率（应 200 MHz）、DPI 时序 |
+| 花屏 / 撕裂 | 帧缓冲数、PSRAM 速率（`lvgl-starter` 200 MHz / `tablet-os` 250 MHz）、DPI 时序 |
 | 图像上下颠倒或左右镜像 | BSP 的 `swap_xy` / `mirror_x` / `mirror_y` flags |
 | `Touch not found` | I2C 引脚、触摸 FPC、地址 0x5D/0x14 |
 | 触摸坐标偏 | x_max/y_max 与横竖屏方向不一致 |

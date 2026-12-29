@@ -64,7 +64,25 @@ old_v1 = """    // TTS decoder 动态速率：按云端协商采样率重配（�
         stop_audio_decoder();
         return start_audio_decoder();
     }"""
-new_v2 = """    // TTS decoder 动态速率：按云端协商采样率重配（上行 encoder 不变）；agent_xiaozhi AUDIO_CHANNEL_OPENED 调用
+new_v3 = """    // TTS decoder 动态速率：按云端协商采样率重配（v3: 增采样率范围与未运行守卫）
+    bool reconfigure_decoder_rate(uint32_t rate)
+    {
+        if (rate < 8000 || rate > 48000) return false;
+        if (!is_decoder_started()) {
+            audio_config_.decoder.general.sample_rate = rate;
+            return true;
+        }
+        if (audio_config_.decoder.general.sample_rate == rate) return true;
+        uint32_t prev_rate = audio_config_.decoder.general.sample_rate;
+        audio_config_.decoder.general.sample_rate = rate;
+        stop_audio_decoder();
+        if (!start_audio_decoder()) {
+            audio_config_.decoder.general.sample_rate = prev_rate;
+            return false;
+        }
+        return true;
+    }"""
+old_v2 = """    // TTS decoder 动态速率：按云端协商采样率重配（上行 encoder 不变）；agent_xiaozhi AUDIO_CHANNEL_OPENED 调用
     bool reconfigure_decoder_rate(uint32_t rate)
     {
         if (is_decoder_started() && audio_config_.decoder.general.sample_rate == rate) return true;
@@ -77,11 +95,14 @@ new_v2 = """    // TTS decoder 动态速率：按云端协商采样率重配（�
         }
         return true;
     }"""
-if "prev_rate" in base_src:
-    print("OK (already patched): agent_manager base.hpp [reconfigure_decoder_rate v2]")
+if "rate < 8000 || rate > 48000" in base_src:
+    print("OK (already patched): agent_manager base.hpp [reconfigure_decoder_rate v3]")
+elif old_v2 in base_src:
+    base_hpp.write_text(base_src.replace(old_v2, new_v3, 1), encoding="utf-8")
+    print("PATCHED (upgraded v2->v3): agent_manager base.hpp [reconfigure_decoder_rate]")
 elif old_v1 in base_src:
-    base_hpp.write_text(base_src.replace(old_v1, new_v2, 1), encoding="utf-8")
-    print("PATCHED (upgraded v1->v2): agent_manager base.hpp [reconfigure_decoder_rate]")
+    base_hpp.write_text(base_src.replace(old_v1, new_v3, 1), encoding="utf-8")
+    print("PATCHED (upgraded v1->v3): agent_manager base.hpp [reconfigure_decoder_rate]")
 else:
     subprocess.run(["patch", "-p1", "-i", str(patch_file)], cwd=str(app), check=True)
     print("PATCHED: agent_manager base.hpp [reconfigure_decoder_rate]")

@@ -50,7 +50,8 @@ def main():
     url = f"http://{ip}:8080/fb.raw?token={urllib.parse.quote(args.token, safe='')}"
     print(f"Fetching {url} ...")
     req = urllib.request.Request(url, headers={"X-FB-Token": args.token})
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=20) as resp:
         w = int(resp.headers.get("X-Width", "720"))
         h = int(resp.headers.get("X-Height", "1280"))
         bpp = int(resp.headers.get("X-Bpp", "16"))

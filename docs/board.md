@@ -1,5 +1,7 @@
 # 硬件事实表 — ESP32-P4-WIFI6-Touch-LCD-7（SKU 30738）
 
+> **适用范围说明**：本表记录早期 `firmware/lvgl-starter`（BSP `2.0.3` / LVGL `9.5.0`）点屏基线参数；现役生产固件 `firmware/tablet-os`（`p4-tablet-os v0.8.0`）实际使用 `waveshare/waveshare_boards 0.4.1`、`espressif/esp_lcd_ili9881c 1.1.0`、`espressif/esp_codec_dev 2.0.0`、`espressif/esp_lvgl_adapter 0.8.0~1`、`lvgl/lvgl 9.6.1`、PSRAM **250 MHz**，且本板芯片 revision 已实测确认为 **v3.2**。
+
 可信度标记：**[V]** = 已从官方仓库 / 官方 BSP 源码核实；**[U]** = 未核实；**[?]** = 待上板实测。
 
 ## 1. 核心规格
@@ -72,7 +74,7 @@
 | `rev1_3` | P4 v1.x / v1.3 | `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y`，360 MHz |
 
 两组二进制**互斥**，bootloader 会拒绝在不匹配芯片上启动 ⇒ 表现是黑屏。
-本项目 `sdkconfig.defaults` 走 `rev3_x`。上板先读 revision 确认：[?]
+本项目 `sdkconfig.defaults` 走 `rev3_x`。本板已实测确认为 **ESP32-P4 revision v3.2**：**[V]**
 
 ```sh
 esptool.py --chip esp32p4 -p PORT chip_id

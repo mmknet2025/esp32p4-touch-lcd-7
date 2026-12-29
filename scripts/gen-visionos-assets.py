@@ -10,13 +10,26 @@ from PIL import Image, ImageDraw, ImageFont
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = REPO_ROOT / "firmware/tablet-os/main/assets"
 WALLPAPER_SRC = Path("/home/mmknet/workspace/gen/snowlake_v12.png")
-THIN_FONT_PATH = Path("/usr/share/fonts/truetype/ibm-plex/IBMPlexSans-Regular.ttf")
-CJK_FONT_PATH = Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")
+_THIN_CANDIDATES = (
+    Path("/usr/share/fonts/truetype/ibm-plex/IBMPlexSans-Regular.ttf"),
+    Path("/usr/share/fonts/noto/NotoSans-Regular.ttf"),
+    Path("/usr/share/fonts/TTF/DejaVuSans.ttf"),
+)
+_CJK_CANDIDATES = (
+    Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+    Path("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"),
+    Path.home() / ".local/share/fonts/MapleMono-NF-CN/MapleMono-NF-CN-Regular.ttf",
+    Path.home() / ".local/share/fonts/MapleMono-NF-CN/MapleMono-NF-CN-ExtraBold.ttf",
+)
+THIN_FONT_PATH = next((p for p in _THIN_CANDIDATES if p.exists()), _THIN_CANDIDATES[0])
+CJK_FONT_PATH = next((p for p in _CJK_CANDIDATES if p.exists()), _CJK_CANDIDATES[0])
 
 ASSETS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def generate_wallpaper_rgb565():
+    if not WALLPAPER_SRC.exists():
+        raise FileNotFoundError(f"Source wallpaper missing: {WALLPAPER_SRC}")
     BAYER4 = (
         (0, 8, 2, 10),
         (12, 4, 14, 6),

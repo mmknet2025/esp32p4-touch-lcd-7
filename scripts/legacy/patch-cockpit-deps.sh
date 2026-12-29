@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
+unset PYTHONPATH
 # 幂等校验并应用 Hermes 座舱固件依赖的 3 处仓外本地补丁
 # 覆盖对象：ESP-IDF (ppa_srm.c) + managed_components (dev_lcd_touch_sub_i2c.c, periph_i2s.c)
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_DIR="$REPO_ROOT/upstream/board-repo/examples/factory/brookesia"
 IDF_DIR="${IDF_PATH:-$HOME/esp/esp-idf}"
 

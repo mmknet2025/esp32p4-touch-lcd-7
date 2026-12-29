@@ -221,9 +221,14 @@ esp_err_t bsp_extra_player_play_index(file_iterator_instance_t *instance, int in
     ESP_RETURN_ON_FALSE(fp, ESP_FAIL, TAG, "unable to open file");
 
     ESP_LOGI(TAG, "Playing '%s'", filename);
-    ESP_RETURN_ON_ERROR(audio_player_play(fp), TAG, "audio_player_play failed");
+    esp_err_t play_err = audio_player_play(fp);
+    if (play_err != ESP_OK) {
+        fclose(fp);
+        ESP_LOGE(TAG, "audio_player_play failed: %s", esp_err_to_name(play_err));
+        return play_err;
+    }
 
-    memcpy(audio_file_path, filename, sizeof(audio_file_path));
+    snprintf(audio_file_path, sizeof(audio_file_path), "%s", filename);
 
     return ESP_OK;
 }
@@ -235,9 +240,14 @@ esp_err_t bsp_extra_player_play_file(const char *file_path)
     ESP_RETURN_ON_FALSE(fp, ESP_FAIL, TAG, "unable to open file");
 
     ESP_LOGI(TAG, "Playing '%s'", file_path);
-    ESP_RETURN_ON_ERROR(audio_player_play(fp), TAG, "audio_player_play failed");
+    esp_err_t play_err = audio_player_play(fp);
+    if (play_err != ESP_OK) {
+        fclose(fp);
+        ESP_LOGE(TAG, "audio_player_play failed: %s", esp_err_to_name(play_err));
+        return play_err;
+    }
 
-    memcpy(audio_file_path, file_path, sizeof(audio_file_path));
+    snprintf(audio_file_path, sizeof(audio_file_path), "%s", file_path);
 
     return ESP_OK;
 }

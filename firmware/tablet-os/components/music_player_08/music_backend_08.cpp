@@ -25,6 +25,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_memory_utils.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
@@ -276,8 +277,8 @@ static std::string s_now_badge;
 static int s_active_local_idx = -1;
 static int s_active_net_idx = -1;
 static uint32_t s_est_total_ms = 0;
-static int s_volume = 75;
-static int s_brightness = 70;
+static int s_volume = 80;
+static int s_brightness = 80;
 static int s_sleep_total_min = 0;
 static int64_t s_sleep_end_us = 0;
 static uint64_t s_sd_total_mb = 0;
@@ -330,15 +331,20 @@ static uint32_t s_stream_gen = 0;
    防止切歌/停止后旧曲 Idle 延迟到达、误驱动新曲再 auto-next（多播一首）。 */
 static uint32_t s_play_gen = 0;
 static TaskHandle_t s_dl_task_handle = nullptr;
+static SemaphoreHandle_t s_dl_run_mtx = nullptr;
+static std::atomic<int> s_dl_active_count{0};
 static std::atomic<uint32_t> s_ui_ticks{0};
 static std::atomic<bool> s_ui_visible{false};
 
 /* -------------------------------------------------------------------------- */
-/* 动态专辑封面三缓冲 PSRAM 状态（不跨开关释放，防写覆读/LVGL 撕裂）           */
+/* 动态专辑封面四缓冲 PSRAM 状态（读侧登记槽位 + 写侧避让，防 DMA 覆写撕裂）   */
 /* -------------------------------------------------------------------------- */
+static constexpr int COVER_SLOTS = 4;
 static constexpr size_t COVER_BUF_BYTES = (size_t)COVER_W * (size_t)COVER_H * 2;
-static uint8_t *s_cover_buf[3] = {nullptr, nullptr, nullptr};
+static uint8_t *s_cover_buf[COVER_SLOTS] = {nullptr, nullptr, nullptr, nullptr};
 static int s_cover_active_slot = 0;
+static std::atomic<int> s_ui_cover_slot{-1};
+static std::atomic<int> s_shell_cover_slot{-1};
 static bool s_cover_has_art = false;
 static uint32_t s_cover_rev = 0;
 static uint32_t s_cover_req_gen = 0;
@@ -355,7 +361,7 @@ static TaskHandle_t s_cover_task_handle = nullptr;
 static bool ensure_cover_buffers()
 {
     size_t alloc_bytes = (COVER_BUF_BYTES + 63U) & ~63U;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < COVER_SLOTS; ++i) {
         if (!s_cover_buf[i]) {
             s_cover_buf[i] = (uint8_t *)heap_caps_aligned_alloc(
                 64, alloc_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -810,6 +816,7 @@ static bool http_download_binary(const std::string &url, uint8_t **out_buf, size
     cfg.timeout_ms = timeout_ms;
     cfg.buffer_size = 4096;
     cfg.buffer_size_tx = 1024;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
     cfg.user_agent = BROWSER_UA;
     cfg.max_redirection_count = 3;
 
@@ -989,7 +996,17 @@ static void cover_worker_task(void *)
 
         xSemaphoreTake(s_mtx, portMAX_DELAY);
         bool stale = (gen != s_cover_req_gen || s_cover_exit || !s_service_ready);
-        int write_slot = (s_cover_active_slot + 1) % 3;
+        const int ui_slot = s_ui_cover_slot.load(std::memory_order_acquire);
+        const int sh_slot = s_shell_cover_slot.load(std::memory_order_acquire);
+        int write_slot = -1;
+        for (int k = 0; k < COVER_SLOTS; ++k) {
+            const int cand = (s_cover_active_slot + 1 + k) % COVER_SLOTS;
+            if (cand != s_cover_active_slot && cand != ui_slot && cand != sh_slot) {
+                write_slot = cand;
+                break;
+            }
+        }
+        if (write_slot < 0) write_slot = (s_cover_active_slot + 1) % COVER_SLOTS;
         xSemaphoreGive(s_mtx);
 
         bool decoded_ok = false;
@@ -1101,21 +1118,26 @@ void rescanLocal(bool allow_spiffs)
         }
     }
     if (list.empty() && allow_spiffs) {
-        DIR *dir = opendir(MUSIC_DIR_SPIFFS);
-        if (dir) {
-            struct dirent *ent;
-            while ((ent = readdir(dir)) != nullptr) {
-                if (ent->d_name[0] == '.' || !has_audio_ext(ent->d_name)) continue;
-                LocalTrack t;
-                t.filename = ent->d_name;
-                t.path = std::string(MUSIC_DIR_SPIFFS) + "/" + ent->d_name;
-                t.on_sd = false;
-                struct stat st = {};
-                if (stat(t.path.c_str(), &st) == 0) t.size_bytes = (size_t)st.st_size;
-                split_title_artist(t.filename, t.title, t.artist);
-                list.push_back(std::move(t));
+        int stack_probe = 0;
+        if (!esp_ptr_internal(&stack_probe)) {
+            ESP_LOGE(TAG, "rescanLocal(allow_spiffs=true) forbidden on PSRAM stack!");
+        } else {
+            DIR *dir = opendir(MUSIC_DIR_SPIFFS);
+            if (dir) {
+                struct dirent *ent;
+                while ((ent = readdir(dir)) != nullptr) {
+                    if (ent->d_name[0] == '.' || !has_audio_ext(ent->d_name)) continue;
+                    LocalTrack t;
+                    t.filename = ent->d_name;
+                    t.path = std::string(MUSIC_DIR_SPIFFS) + "/" + ent->d_name;
+                    t.on_sd = false;
+                    struct stat st = {};
+                    if (stat(t.path.c_str(), &st) == 0) t.size_bytes = (size_t)st.st_size;
+                    split_title_artist(t.filename, t.title, t.artist);
+                    list.push_back(std::move(t));
+                }
+                closedir(dir);
             }
-            closedir(dir);
         }
     }
     std::sort(list.begin(), list.end(), [](const LocalTrack &a, const LocalTrack &b) {
@@ -1207,6 +1229,7 @@ void noteExplicitStop() { on_explicit_playback_stop(); }
 bool init()
 {
     if (!s_mtx) s_mtx = xSemaphoreCreateMutex();
+    if (!s_dl_run_mtx) s_dl_run_mtx = xSemaphoreCreateMutex();
     if (!s_adv_sem) s_adv_sem = xSemaphoreCreateBinary();
     if (!s_cover_sem) s_cover_sem = xSemaphoreCreateBinary();
 
@@ -1220,7 +1243,7 @@ bool init()
 
     /* AudioPlayback service owns board_player_init() in Brookesia 0.8 */
     s_volume = board_codec_volume_get();
-    if (s_volume <= 0 || s_volume > 100) s_volume = 75;
+    if (s_volume <= 0 || s_volume > 100) s_volume = 80;
     board_codec_volume_set(s_volume, nullptr);
 
     xSemaphoreTake(s_mtx, portMAX_DELAY);
@@ -1274,7 +1297,7 @@ void shutdown()
     /* 必须先停播放器再停 music_xz（保证 audio 回调退出后才销毁 AFE） */
     svc_simple_ctrl("Stop");
     /* 等下载/封面/监控任务真正退出再释放播放器/codec，防 use-after-free */
-    for (int i = 0; i < 400 && (s_dl_task_handle != nullptr ||
+    for (int i = 0; i < 400 && (s_dl_active_count.load(std::memory_order_acquire) > 0 ||
                                 s_cover_task_handle != nullptr || s_adv_task != nullptr); ++i) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
@@ -1632,6 +1655,33 @@ struct DlJobArg {
 static void download_and_stream_task(void *arg)
 {
     DlJobArg *job = static_cast<DlJobArg *>(arg);
+    /* 在 PSRAM 工作线程内串行化旧/新下载任务，绝不在 LVGL 线程阻塞等待 */
+    bool locked_dl = (s_dl_run_mtx && xSemaphoreTake(s_dl_run_mtx, pdMS_TO_TICKS(2000)) == pdTRUE);
+    if (!locked_dl) {
+        xSemaphoreTake(s_mtx, portMAX_DELAY);
+        if (job->gen == s_stream_gen) {
+            s_suppress_auto_next.store(false, std::memory_order_release);
+            s_playing = false;
+            s_dl_state = DlState::ERROR;
+            s_xz_triggered_dl = false;
+            push_toast_locked("上一个下载未及时退出，请稍后再试", false);
+            sync_global_now_playing_locked();
+        }
+        xSemaphoreGive(s_mtx);
+        delete job;
+        s_dl_active_count.fetch_sub(1, std::memory_order_release);
+        board_psram_task_exit();
+    }
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    bool superseded = (job->gen != s_stream_gen || !s_service_ready);
+    if (!superseded) s_dl_task_handle = xTaskGetCurrentTaskHandle();
+    xSemaphoreGive(s_mtx);
+    if (superseded) {
+        xSemaphoreGive(s_dl_run_mtx);
+        delete job;
+        s_dl_active_count.fetch_sub(1, std::memory_order_release);
+        board_psram_task_exit();
+    }
     ensure_wifi_fast();
 
     esp_http_client_handle_t cli = nullptr;
@@ -1867,7 +1917,9 @@ static void download_and_stream_task(void *arg)
     xSemaphoreGive(s_mtx);
 
     if (should_unmute) board_codec_mute_set(false);
+    xSemaphoreGive(s_dl_run_mtx);
     delete job;
+    s_dl_active_count.fetch_sub(1, std::memory_order_release);
     board_psram_task_exit();
 }
 
@@ -1937,16 +1989,10 @@ void startDownloadAndPlayNetTrack(int net_idx)
         svc_simple_ctrl("Stop");
     }
 
-    /* 等旧下载任务完全退出（最多 1s），避免新旧任务栈/缓冲叠加耗尽内存 */
-    for (int i = 0; i < 100; ++i) {
-        xSemaphoreTake(s_mtx, portMAX_DELAY);
-        bool running = (s_dl_task_handle != nullptr);
-        xSemaphoreGive(s_mtx);
-        if (!running) break;
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
+    /* 异步拉起新下载任务：旧任务若仍在收尾，由新任务在 PSRAM 线程内等待 s_dl_run_mtx，零阻塞 LVGL */
     auto *job = new DlJobArg{t, net_idx, gen};
     TaskHandle_t new_handle = nullptr;
+    s_dl_active_count.fetch_add(1, std::memory_order_acq_rel);
     xSemaphoreTake(s_mtx, portMAX_DELAY);
     BaseType_t create_ok = (job->gen == s_stream_gen && s_service_ready)
         ? board_psram_task_create(download_and_stream_task, "music_dl", 16384, job, 5,
@@ -1956,6 +2002,7 @@ void startDownloadAndPlayNetTrack(int net_idx)
         s_dl_task_handle = new_handle;
         xSemaphoreGive(s_mtx);
     } else {
+        s_dl_active_count.fetch_sub(1, std::memory_order_release);
         if (job->gen == s_stream_gen) {
             s_suppress_auto_next.store(false, std::memory_order_release);
             s_playing = false;
@@ -2260,7 +2307,16 @@ static bool mcp_list_local(char *reply_buf, size_t reply_cap)
         if (i > 0) out += "、";
         out += tracks[i].title;
     }
-    snprintf(reply_buf, reply_cap, "%s", out.c_str());
+    if (reply_cap > 0) {
+        size_t max_len = reply_cap - 1;
+        size_t n = out.size();
+        if (n > max_len) {
+            n = max_len;
+            while (n > 0 && ((static_cast<unsigned char>(out[n]) & 0xC0U) == 0x80U)) --n;
+        }
+        if (n > 0) memcpy(reply_buf, out.data(), n);
+        reply_buf[n] = '\0';
+    }
     return true;
 }
 
@@ -2455,15 +2511,29 @@ UiSnapshot getSnapshot()
     return snap;
 }
 
-const uint8_t *getCoverRgb565()
+const uint8_t *getCoverRgb565(int *out_slot)
 {
-    if (!s_mtx) return nullptr;
+    if (!s_mtx) {
+        if (out_slot) *out_slot = -1;
+        return nullptr;
+    }
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    const uint8_t *ptr = (s_cover_has_art && s_cover_buf[s_cover_active_slot])
-        ? s_cover_buf[s_cover_active_slot]
-        : nullptr;
+    const bool ok = (s_cover_has_art && s_cover_buf[s_cover_active_slot]);
+    const int slot = ok ? s_cover_active_slot : -1;
+    const uint8_t *ptr = ok ? s_cover_buf[slot] : nullptr;
     xSemaphoreGive(s_mtx);
+    if (out_slot) *out_slot = slot;
     return ptr;
+}
+
+void setCoverUiSlot(int slot)
+{
+    s_ui_cover_slot.store(slot, std::memory_order_release);
+}
+
+void setCoverShellSlot(int slot)
+{
+    s_shell_cover_slot.store(slot, std::memory_order_release);
 }
 
 void notifyUiTick()

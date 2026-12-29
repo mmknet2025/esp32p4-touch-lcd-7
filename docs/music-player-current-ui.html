@@ -318,11 +318,11 @@
     z-index: 2;
   }
 
-  /* 左下 4 个 Tab 瓷砖 (y=566, 111×122, gap=12, r=18) */
+  /* 左下 3 个 Tab 瓷砖 (y=566, 152×122, gap=12, r=18) */
   .tab-tile {
     position: absolute;
     top: 566px;
-    width: 111px; height: 122px;
+    width: 152px; height: 122px;
     border-radius: 18px;
     background: rgba(255, 255, 255, 0.094);
     border: 1px solid rgba(255, 255, 255, 0.11);
@@ -869,17 +869,14 @@
             <div class="cover-now" id="coverNow">正在播放：江南 - 林俊杰</div>
           </div>
 
-          <!-- 左下 4 个 Tab 瓷砖 -->
+          <!-- 左下 3 个 Tab 瓷砖（无电台） -->
           <div class="tab-tile active" style="left:0px"   id="tab0" onclick="switchTab(0)">
             <div class="t-ico">📁</div><div class="t-lbl">本地</div>
           </div>
-          <div class="tab-tile"        style="left:123px" id="tab1" onclick="switchTab(1)">
-            <div class="t-ico">⬇</div><div class="t-lbl">网路</div>
+          <div class="tab-tile"        style="left:164px" id="tab1" onclick="switchTab(1)">
+            <div class="t-ico">⬇</div><div class="t-lbl">网络</div>
           </div>
-          <div class="tab-tile"        style="left:246px" id="tab2" onclick="switchTab(2)">
-            <div class="t-ico">📶</div><div class="t-lbl">电台</div>
-          </div>
-          <div class="tab-tile"        style="left:369px" id="tab3" onclick="switchTab(3)">
+          <div class="tab-tile"        style="left:328px" id="tab2" onclick="switchTab(2)">
             <div class="t-ico">⚙</div><div class="t-lbl">功能</div>
           </div>
         </div>
@@ -935,7 +932,7 @@
 
             <div class="tool-card" style="left:380px;top:378px;">
               <div class="tc-title">独立联网 &amp; TF 卡</div>
-              <div class="rescan-btn" onclick="triggerTopPill('已重扫 TF 卡曲库与 10 套电台', true)">重扫</div>
+              <div class="rescan-btn" onclick="triggerTopPill('已重扫 TF 卡曲库', true)">重扫</div>
               <div class="sd-info">直连外网 · 无需主机<br>TF 卡可用 28.4 / 29.8 GB</div>
             </div>
           </div>
@@ -1114,20 +1111,15 @@ function renderCover() {
 function switchTab(tab) {
   state.tab = tab;
   state.swipedLocal = -1;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 3; i++) {
     document.getElementById(`tab${i}`).classList.toggle('active', i === tab);
   }
   const cBtn = document.getElementById('cornerBtn');
-  if (tab === 2) {
-    cBtn.textContent = '📶';
-    cBtn.style.color = 'var(--amber)';
-  } else {
-    cBtn.textContent = '♫';
-    cBtn.style.color = 'var(--emerald)';
-  }
+  cBtn.textContent = '♫';
+  cBtn.style.color = 'var(--emerald)';
   const listEl = document.getElementById('listArea');
   const toolsEl = document.getElementById('toolsPanel');
-  if (tab === 3) {
+  if (tab === 2) {
     listEl.classList.add('hidden');
     toolsEl.classList.add('visible');
     document.getElementById('rightTitle').textContent = '功能控制';
@@ -1197,7 +1189,7 @@ function renderList() {
       el.appendChild(row);
     });
   } else if (state.tab === 1) {
-    document.getElementById('rightTitle').textContent = '网路歌曲';
+    document.getElementById('rightTitle').textContent = '网络歌曲';
     document.getElementById('rightSub').textContent = '平板独立直连搜歌 · 点击即边下边播存 TF 卡';
     state.netTracks.forEach((t, i) => {
       const dl = state.dlIdx === i;
@@ -1215,25 +1207,6 @@ function renderList() {
         <div class="row-right">${stHtml}</div>
       `;
       row.onclick = () => startNetDownload(i);
-      el.appendChild(row);
-    });
-  } else if (state.tab === 2) {
-    document.getElementById('rightTitle').textContent = '电台列表';
-    document.getElementById('rightSub').textContent = '平板直连 10 套国内 MP3 FM · 无需主机';
-    state.radios.forEach((r, i) => {
-      const live = state.sourceKind === 'radio' && state.activeRadio === r.id;
-      const row = document.createElement('div');
-      row.className = `track-row ${live ? 'act-emerald' : ''}`;
-      row.innerHTML = `
-        <div class="row-idx">${i + 1}</div>
-        <div class="row-title" style="width:544px">${r.name}</div>
-        <div class="row-sub" style="width:544px">${r.sub}</div>
-        <div class="row-right" style="font-size:16px;color:${live ? 'var(--coral)' : 'var(--text-sec)'}">${live ? 'LIVE' : '▶'}</div>
-      `;
-      row.onclick = () => {
-        state.sourceKind = 'radio'; state.activeRadio = r.id; state.playing = true;
-        renderCover(); renderList();
-      };
       el.appendChild(row);
     });
   }

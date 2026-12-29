@@ -314,7 +314,7 @@ const static dev_lcd_touch_config_t esp_bmgr_lcd_touch_cfg = {
                     .dc_low_on_data = false,
                     .disable_control_phase = true,
                 },
-                .transaction_timeout_ms = 0,
+                .transaction_timeout_ms = 50,
             },
         },
     },

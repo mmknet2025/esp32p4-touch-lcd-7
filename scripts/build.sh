@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 编译 ESP32-P4 Tablet OS v0.8.0 (firmware/tablet-os, IDF v6.1.1)，并执行补丁校验与密钥扫描
 set -euo pipefail
+unset PYTHONPATH
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_DIR="${APP_DIR:-$REPO_ROOT/firmware/tablet-os}"

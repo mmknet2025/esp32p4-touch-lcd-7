@@ -2,6 +2,7 @@
 # 用法: source scripts/env.sh
 # 加载 ESP-IDF 环境到当前 shell（必须在当前 shell source，不能直接执行）
 
+unset PYTHONPATH
 ESP_IDF_DIR="${ESP_IDF_DIR:-$HOME/esp/esp-idf}"
 
 if [ ! -f "$ESP_IDF_DIR/export.sh" ]; then

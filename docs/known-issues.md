@@ -28,7 +28,7 @@ BSP 自己的幂等保护（`i2c_initialized`）管不到别的组件占用的�
 **修法**：取消注释那一行，让面板初始化完把 i2c1 还回去。
 
 ```sh
-scripts/patch-ili9881c.sh        # 幂等，build-starter.sh 已自动调用
+scripts/legacy/patch-ili9881c.sh        # 幂等，scripts/legacy/build-starter.sh 已自动调用
 ```
 
 **验证**（修复后串口）：
@@ -40,23 +40,17 @@ I (2595) esp_lvgl:touch: Touch input device registered successfully
 I (2604) esp_lvgl:adapter: LVGL task started successfully
 ```
 
-**注意**：补丁打在 `managed_components/` 下，`idf.py fullclean`、删 `managed_components/`、或组件版本变更后会被冲掉 —— 重跑 `scripts/patch-ili9881c.sh` 即可，`build-starter.sh` 已内置。
+**注意**：补丁打在 `managed_components/` 下，`idf.py fullclean`、删 `managed_components/`、或组件版本变更后会被冲掉 —— 重跑 `scripts/legacy/patch-ili9881c.sh` 即可，`scripts/legacy/build-starter.sh` 已内置。
 
-## 2. `W ledc: GPIO 26 is not usable` — 不影响使用
+## 2. `W ledc: GPIO 26 is not usable` — 仅限早期 `lvgl-starter`
 
-`esp_lvgl:adapter` 早于 BSP 抢占了背光引脚 GPIO26，导致 BSP 的 LEDC PWM 背光配置失败。
+`esp_lvgl:adapter` 早于 BSP 抢占了背光引脚 GPIO26，导致早期诊断工程 `lvgl-starter` 的 BSP LEDC PWM 背光配置失败。现役生产工程 `firmware/tablet-os` 已独立接管 `ledc_backlight`，**软件背光调光完全正常**。
 
 **实测结果**：背光照常点亮，LVGL 正常显示（`07_Displaycolorbar` 和 `08_lvgl_demo_v9` 都验证过）。
 仅意味着**软件调光（`bsp_display_brightness_set`）可能无效**，固定全亮。
 
 如果以后需要调光，再把 adapter 的背光占用去掉，或让 BSP 先初始化背光。
 
-## 3. 烧录/监视需 dialout 权限
+## 3. 烧录/监视串口权限（Arch / Omarchy vs Ubuntu）
 
-当前 shell 若在加入 `dialout` 组之前启动，`esptool` 会 `Permission denied`。用：
-
-```sh
-sg dialout -c "bash -lc '<命令>'"
-```
-
-串口节点是 **`/dev/ttyACM0`**（CH343P 走 `cdc_acm` 驱动），不是 `ttyUSB0`。
+本机现役 **Omarchy（Arch Linux）** 下串口节点 `/dev/ttyACM0`（CH343P 走 `cdc_acm` 驱动）属组为 **`uucp`**（`mmknet` 已在组内，直接跑 `scripts/flash.sh` 即可，Arch 无 `dialout` 组）。若在旧 Debian/Ubuntu 环境且尚未重新登录生效，可用 `sg dialout -c "bash -lc '<命令>'"`。

@@ -6,6 +6,7 @@
 # 不再依赖 ESP_IDF61_DIR 与独享工具链 ~/.espressif61（两者已删除）。
 # 兼容性：变量 ESP_IDF61_DIR / IDF_TOOLS_PATH_61 现已忽略；要换工具链请改 EIM 激活脚本。
 
+unset PYTHONPATH
 _ACTIVATE="$HOME/.espressif/tools/activate_idf_v6.1.1.sh"
 
 if [ ! -f "$_ACTIVATE" ]; then

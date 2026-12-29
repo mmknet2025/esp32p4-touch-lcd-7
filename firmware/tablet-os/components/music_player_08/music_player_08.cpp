@@ -79,20 +79,6 @@ static void fmt_mss(uint32_t ms, char *buf, size_t cap)
     snprintf(buf, cap, "%lu:%02lu", (unsigned long)(sec / 60U), (unsigned long)(sec % 60U));
 }
 
-/* 搜索弹窗简明键盘 */
-#define SK_SPEC (LV_BUTTONMATRIX_CTRL_NO_REPEAT | LV_BUTTONMATRIX_CTRL_CLICK_TRIG)
-#define SK_CHR  (LV_BUTTONMATRIX_CTRL_POPOVER)
-static const char *s_search_kb_map[] = {
-    "q","w","e","r","t","y","u","i","o","p","\n",
-    "a","s","d","f","g","h","j","k","l",LV_SYMBOL_BACKSPACE,"\n",
-    "拼/EN","z","x","c","v","b","n","m","空格","搜索",""
-};
-static const lv_buttonmatrix_ctrl_t s_search_kb_ctrl[] = {
-    SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,
-    SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_SPEC|5,
-    SK_SPEC|6,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_CHR|4,SK_SPEC|6,SK_SPEC|6
-};
-
 namespace {
 class MusicPlayer {
 public:
@@ -174,17 +160,14 @@ private:
     bool last_ai_visible_ = false;
     std::string last_time_str_;
 
-    /* 背景时钟 & 顶部灵动岛胶囊 & 底部白色小智对话气泡 */
+    /* 背景时钟 & 顶部灵动岛胶囊 */
     lv_obj_t *bg_clock_ = nullptr;
     lv_obj_t *top_pill_ = nullptr;
     lv_obj_t *top_pill_lbl_ = nullptr;
-    lv_obj_t *ai_toast_ = nullptr;
-    lv_obj_t *ai_toast_lbl_ = nullptr;
     int64_t pill_hide_at_us_ = 0;
 
     /* 左栏控件 */
     lv_obj_t *voice_btn_ = nullptr;
-    lv_obj_t *voice_bars_[5] = {};
     lv_obj_t *cover_img_ = nullptr;
     lv_obj_t *ring_group_ = nullptr;
     lv_obj_t *cover_scrim_ = nullptr;
@@ -371,16 +354,14 @@ bool MusicPlayer::close(void)
     if (ui_timer_) { lv_timer_delete(ui_timer_); ui_timer_ = nullptr; }
     ui_built_ = false;
     if (cover_img_) lv_image_set_src(cover_img_, nullptr);
+    music_svc::setCoverUiSlot(-1);
     cover_img_ = nullptr;
     ring_group_ = nullptr;
     cover_scrim_ = nullptr;
-    for (int i = 0; i < 5; ++i) voice_bars_[i] = nullptr;
     dl_fill_bar_ = nullptr;
     dl_pct_lbl_ = nullptr;
     last_dl_percent_ = -1;
     top_pill_ = nullptr;
-    ai_toast_ = nullptr;
-    ai_toast_lbl_ = nullptr;
     search_modal_ = nullptr;
     music_svc::shutdown();
     return true;
@@ -760,22 +741,6 @@ void MusicPlayer::buildUi(lv_obj_t *scr)
         static_cast<MusicPlayer *>(lv_event_get_user_data(e))->hideTopPill();
     }, LV_EVENT_CLICKED, this);
     lv_obj_add_flag(top_pill_, LV_OBJ_FLAG_HIDDEN);
-
-    /* ==================== 5.5 底部悬浮白色小智 AI 对话气泡 ==================== */
-    ai_toast_ = make_glass(scr, lv_color_hex(0xF2F8F5), 245, C_EMERALD(), 110, 26, 1);
-    lv_obj_set_size(ai_toast_, LV_SIZE_CONTENT, 48);
-    lv_obj_set_style_max_width(ai_toast_, 960, 0);
-    lv_obj_set_style_pad_hor(ai_toast_, 24, 0);
-    lv_obj_set_style_pad_ver(ai_toast_, 10, 0);
-    lv_obj_align(ai_toast_, LV_ALIGN_BOTTOM_MID, 0, -14);
-    ai_toast_lbl_ = lv_label_create(ai_toast_);
-    lv_label_set_text(ai_toast_lbl_, "");
-    lv_label_set_long_mode(ai_toast_lbl_, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_style_max_width(ai_toast_lbl_, 900, 0);
-    lv_obj_set_style_text_font(ai_toast_lbl_, f, 0);
-    lv_obj_set_style_text_color(ai_toast_lbl_, lv_color_hex(0x1C2D27), 0);
-    lv_obj_center(ai_toast_lbl_);
-    lv_obj_add_flag(ai_toast_, LV_OBJ_FLAG_HIDDEN);
 
     /* ==================== 6. 中文拼音搜歌弹窗 ==================== */
     buildSearchModal(scr);
@@ -1475,7 +1440,9 @@ void MusicPlayer::onUiTick()
     /* 动态专辑封面铺满与兜底星环切换 */
     if (snap.cover_rev != last_cover_rev_) {
         last_cover_rev_ = snap.cover_rev;
-        const uint8_t *px = snap.cover_has_art ? music_svc::getCoverRgb565() : nullptr;
+        int cov_slot = -1;
+        const uint8_t *px = snap.cover_has_art ? music_svc::getCoverRgb565(&cov_slot) : nullptr;
+        music_svc::setCoverUiSlot(px ? cov_slot : -1);
         if (px && cover_img_) {
             cover_dsc_idx_ ^= 1U;
             lv_image_dsc_t &dsc = cover_dsc_[cover_dsc_idx_];
@@ -1689,22 +1656,32 @@ bool get_now_playing(bool &playing, std::string &title, std::string &artist)
     return !title.empty();
 }
 
-bool get_cover_art(uint32_t &rev, const uint8_t *&rgb565, int &w, int &h)
+bool get_cover_art(uint32_t &rev, const uint8_t *&rgb565, int &w, int &h, int *out_slot)
 {
     auto snap = music_svc::getSnapshot();
     rev = snap.cover_rev;
     if (snap.cover_has_art) {
-        rgb565 = music_svc::getCoverRgb565();
+        int slot = -1;
+        rgb565 = music_svc::getCoverRgb565(&slot);
         if (rgb565) {
+            music_svc::setCoverShellSlot(slot);
+            if (out_slot) *out_slot = slot;
             w = music_svc::COVER_W;
             h = music_svc::COVER_H;
             return true;
         }
     }
+    music_svc::setCoverShellSlot(-1);
+    if (out_slot) *out_slot = -1;
     rgb565 = nullptr;
     w = 0;
     h = 0;
     return false;
+}
+
+void release_shell_cover_slot()
+{
+    music_svc::setCoverShellSlot(-1);
 }
 
 }  // namespace music_player_08

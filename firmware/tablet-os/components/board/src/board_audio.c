@@ -425,12 +425,28 @@ void board_music_resume_after_voice(void)
     }
 }
 
+static void utf8_copy_safe_c(char *dst, size_t dst_cap, const char *src)
+{
+    if (!dst || dst_cap == 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t max_len = dst_cap - 1;
+    size_t n = strlen(src);
+    if (n > max_len) {
+        n = max_len;
+        while (n > 0 && (((uint8_t)src[n] & 0xC0U) == 0x80U)) {
+            --n;
+        }
+    }
+    if (n > 0) memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 void board_music_set_now_playing(bool playing, const char *title)
 {
     portENTER_CRITICAL(&s_music_meta_mux);
     s_now_playing = playing;
     if (title && title[0]) {
-        snprintf(s_now_playing_title, sizeof(s_now_playing_title), "%s", title);
+        utf8_copy_safe_c(s_now_playing_title, sizeof(s_now_playing_title), title);
     } else if (!playing) {
         s_now_playing_title[0] = '\0';
     }

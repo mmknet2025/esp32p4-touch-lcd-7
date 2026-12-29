@@ -12,6 +12,7 @@
 #include "board_storage.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_memory_utils.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -281,6 +282,12 @@ const lv_font_t *board_get_shared_puhui_30_font(void)
     }
 
     if (!__atomic_load_n(&s_shared_font, __ATOMIC_RELAXED) && !s_attempted) {
+        int stack_probe = 0;
+        if (!esp_ptr_internal(&stack_probe)) {
+            ESP_LOGE(TAG, "board_get_shared_puhui_30_font SPIFFS open forbidden on PSRAM stack!");
+            if (s_font_mtx) xSemaphoreGive(s_font_mtx);
+            return NULL;
+        }
         FILE *f = fopen(COMMON_FONT_PATH, "rb");
         if (!f) {
             s_attempted = true;

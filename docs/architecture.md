@@ -26,7 +26,8 @@
 |  - hal_glue: 包装 CodecPlayer / Playback / Encoder / Decoder /          |
 |    StorageKv / StorageFs / Connectivity / SntpClient 8 接口             |
 |  - board: display (ILI9881C + GT9271), audio (ES8311+ES7210), wifi, font|
-|  - gen_bmgr_codes + waveshare_boards (0.3.7) + esp_board_manager        |
+|  - gen_bmgr_codes + waveshare_boards (0.4.1) + esp_board_manager        |
+|  - esp-sr (3.0.0) + esp_codec_dev (2.0.0) + lvgl (9.6.1) + esp_h264(1.5.2)|
 |  - libgooglepinyin (0x1200000 dict 分区读取进 PSRAM)                    |
 +-------------------------------------------------------------------------+
 | ESP-IDF v6.1.1 + ESP32-P4 (rev v3.2) + ESP32-C6 (esp_hosted 3.1.0 SDIO) |
@@ -59,6 +60,8 @@
 |---|---|---|---|---|
 | `nvsfactory` | data/nvs | `0xa000` | 200 KB | 出厂 NVS |
 | `nvs` | data/nvs | `0x3c000` | 840 KB | Wi-Fi 凭据、Hermes 运行配置、音量/亮度设置 |
+| `otadata` | data/ota | `0xee000` | 8 KB | OTA 数据槽 |
+| `phy_init` | data/phy | `0x110000` | 4 KB | PHY 初始化数据 |
 | `model` | data/spiffs | `0x111000` | ~956 KB | ESP-SR 唤醒词/VAD 模型（**必须 `< 16 MiB`**） |
 | `factory` | app/factory | `0x200000` | **10 MB** | 主固件 `p4-tablet-os.bin` |
 | `storage` | data/spiffs | `0xc00000` | 6 MB | 共享 30px 字体 `font.bin`、本地音频资源 |
@@ -71,7 +74,7 @@
 1. **内部 DMA 内存红线**：`BOARD_DISPLAY_LVGL_BUFFER_HEIGHT=20`（在 `firmware/tablet-os/CMakeLists.txt` 钉死），确保 `esp-aes` TLS 描述符与 Wi-Fi/I2S 稳态余量充足（实测稳态 `internal DMA free >= 70 KB, largest >= 60 KB`；最低红线 `free >= 60 KB / largest >= 32 KB`）。
 2. **PSRAM 栈与 Flash 隔离**：LVGL 与 `fb_server` 任务均使用 PSRAM 栈，严禁在 LVGL 回调或 PSRAM 栈任务中直接读写 Flash / NVS。
 3. **密钥零进包**：`API_SERVER_KEY` / `DASHSCOPE_API_KEY` 仅存主机 `~/.hermes/.env`，由 `build.sh` 编译后自动执行 3 类正则模式 + `~/.hermes/.env` 真实密钥值扫描，确保 0 命中。
-4. **5 处上游补丁自动化**：由 `scripts/patch-deps.sh` 在每次 `build.sh` 前幂等应用（`0001` `agent_manager` 采样率重配 v2、`0004` `esp-audio-player` `PAUSE→STOP→IDLE`、触摸 I2C `50ms` 超时、I2S TX DMA 描述符 `6→12`，以及 IDF v6.1.1 `ppa_srm.c` 12×128-bit FIFO 边界 `<` → `<=` 修复 `espressif/esp-idf#19462`）。
+4. **5 处上游补丁自动化**：由 `scripts/patch-deps.sh` 在每次 `build.sh` 前幂等应用（`0001` `agent_manager` 采样率重配 v3 含 `is_decoder_started()` 与范围守卫、`0004` `esp-audio-player` `PAUSE→STOP→IDLE`、触摸 I2C `50ms` 超时、I2S TX DMA 描述符 `6→12`，以及 IDF v6.1.1 `ppa_srm.c` 12×128-bit FIFO 边界 `<` → `<=` 修复 `espressif/esp-idf#19462`）。
 
 ---
 

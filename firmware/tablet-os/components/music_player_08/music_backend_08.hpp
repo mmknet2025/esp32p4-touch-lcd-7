@@ -106,7 +106,9 @@ void noteExplicitStop();
 
 /* 状态快照与一次性 UI 事件消费 */
 UiSnapshot getSnapshot();
-const uint8_t *getCoverRgb565();
+const uint8_t *getCoverRgb565(int *out_slot = nullptr);
+void setCoverUiSlot(int slot);
+void setCoverShellSlot(int slot);
 void notifyUiTick();
 void setUiVisible(bool visible);
 void consumeUiEvents(int &switch_tab, std::string &toast_msg, bool &toast_ok, bool &open_search);
@@ -114,7 +116,7 @@ std::vector<LocalTrack> getLocalTracks();
 std::vector<NetTrack> getNetTracks();
 
 /* 本地扫描与删除 */
-void rescanLocal(bool allow_spiffs = true);
+void rescanLocal(bool allow_spiffs = false);
 bool deleteLocalTrack(int idx);
 
 /* 播放控制 */

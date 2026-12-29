@@ -241,7 +241,7 @@ dependencies:
       type: service
     version: 0.6.0
   espressif/esp-dl:
-    component_hash: 3148b2692a2943d7e35401dc10a181b6ba83515ec70ef51499ac5d2593eef3e2
+    component_hash: e83d021034c880f8f02164b62e2d43ee9118e429bca6e7e91611845d2e19149a
     dependencies:
     - name: espressif/dl_fft
       registry_url: https://components.espressif.com
@@ -267,9 +267,9 @@ dependencies:
     - esp32s2
     - esp32s3
     - esp32s31
-    version: 3.3.13
+    version: 3.3.17
   espressif/esp-sr:
-    component_hash: 31c301aa50346158c85271b149a6c7473dfdf3edaa0958968f9cdfe06d4dcd45
+    component_hash: 688333a9ed6954c058afa78b1e96302a85b863c6a5ef29f4c9eb53a2040ed7e1
     dependencies:
     - name: espressif/cjson
       registry_url: https://components.espressif.com
@@ -282,20 +282,14 @@ dependencies:
     - name: espressif/esp-dl
       registry_url: https://components.espressif.com
       require: private
-      version: 3.3.13
-    - name: espressif/esp-dsp
-      registry_url: https://components.espressif.com
-      require: private
-      rules:
-      - if: target in [esp32, esp32s2, esp32c3, esp32c5, esp32c6]
-      version: 1.8.0
+      version: 3.3.17
     - name: idf
       require: private
       version: '>=5.0'
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 2.6.2
+    version: 3.0.0
   espressif/esp_audio_codec:
     component_hash: 97643cfbc71e68b2bbf6aeaf91d1a5e385ece2accf94660710584c985dd3e1fc
     dependencies:
@@ -439,7 +433,7 @@ dependencies:
       type: service
     version: 0.5.0
   espressif/esp_h264:
-    component_hash: 6cbda8cbf318aa041c5fc0f5b01f690857f7fdfd9796fa35f51826190ab6d993
+    component_hash: a31e639db74308bcef555cf93a56b7f23a1959336e840603deca810319e007f4
     dependencies:
     - name: idf
       require: private
@@ -451,7 +445,7 @@ dependencies:
     - esp32s3
     - esp32s31
     - esp32p4
-    version: 1.5.1
+    version: 1.5.2
   espressif/esp_hosted:
     component_hash: 22b08509494d4465f0e2f91ee16973d76fe90d5a930fa3910b7a43615db001bf
     dependencies:
@@ -1114,6 +1108,6 @@ direct_dependencies:
 - idf
 - lvgl/lvgl
 - waveshare/waveshare_boards
-manifest_hash: 7155d4d62f41dcdce9a0f1eb41b987c54ae821d1cb3b699e967ff5594f06c2a6
+manifest_hash: dc9eee16d4871a514e6c2b83427f5f066a3f1af63f9cfa8bf33a9be7215a9071
 target: esp32p4
 version: 3.0.0

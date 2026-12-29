@@ -54,7 +54,3 @@ set_source_files_properties(${COMPONENT_SRCS_CPP}
     PROPERTIES
         COMPILE_FLAGS "${COMPONENT_SRCS_CPP_COMPILE_FLAGS}"
 )
-set_source_files_properties(${XIAOZHI_SRCS_C}
-    PROPERTIES
-        COMPILE_FLAGS -Wno-stringop-truncation
-)

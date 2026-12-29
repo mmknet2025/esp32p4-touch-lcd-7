@@ -13,9 +13,13 @@
 #include "esp_sntp.h"
 #include <time.h>
 #include "nvs_flash.h"
+#include "sdkconfig.h"
 #include "board.h"
 #include "board_display.h"
 #include "board_font.h"
+
+static_assert(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL == 0,
+              "libgooglepinyin relies on CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0 to stay in PSRAM");
 
 #include "brookesia/service_manager.hpp"
 #include "brookesia/agent_manager/manager.hpp"
@@ -30,6 +34,7 @@
 extern "C" void glue_encoder_set_voice(bool);
 extern "C" void glue_encoder_set_wake(bool);
 extern "C" void glue_encoder_set_paused(bool);
+extern "C" void glue_set_user_mic_muted(bool);
 extern "C" void glue_set_chime_enabled(bool);
 
 static const char *TAG = "smoke08";
@@ -92,6 +97,9 @@ extern "C" void app_main(void)
             music_player_08::show();
             ui_shell::set_app_running(hermes_terminal_08::is_running(), true);
         });
+        hermes_terminal_08::set_on_volume_change_callback([](int vol) {
+            music_player_08::set_volume(vol);
+        });
         music_player_08::set_callbacks(
             []() {
                 ui_shell::set_mini_music_visible(true);
@@ -139,9 +147,7 @@ extern "C" void app_main(void)
             .on_media_toggle = []() { music_player_08::toggle_play_pause(); },
             .on_media_next = []() { music_player_08::play_next(); },
             .on_mic_mute_toggle = [](bool muted) {
-                glue_encoder_set_paused(muted);
-                glue_encoder_set_wake(!muted);
-                if (muted) glue_encoder_set_voice(false);
+                glue_set_user_mic_muted(muted);
             },
             .on_ducking_toggle = [](bool on) {
                 music_player_08::set_voice_ducking(on);
@@ -307,6 +313,10 @@ extern "C" void app_main(void)
                 g_agent_stopped.store(false);
             } else if (*ev == "Stopped") {
                 g_agent_stopped.store(true);
+                g_agent_speaking.store(false);
+                music_player_08::on_agent_voice_state(false);
+                ui_shell::set_voice_state(g_local_playing.load() ? ui_shell::VoiceState::LocalPlaying
+                                                                 : ui_shell::VoiceState::Slept);
             } else if (*ev == "Awake") {
                 g_agent_stopped.store(false);
                 g_agent_spoke_this_turn.store(false);
@@ -435,6 +445,7 @@ extern "C" void app_main(void)
                 last_cov_rev = cov_rev;
                 ui_shell::sync_music_cover(has_cov ? cov_px : nullptr, cov_w, cov_h);
             }
+            music_player_08::release_shell_cover_slot();
             bool np_playing = false;
             std::string np_title, np_artist;
             music_player_08::get_now_playing(np_playing, np_title, np_artist);

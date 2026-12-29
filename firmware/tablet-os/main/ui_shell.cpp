@@ -7,6 +7,7 @@
 #include <ctime>
 #include <mutex>
 #include <vector>
+#include "board_audio.h"
 #include "board_display.h"
 #include "board_wifi.h"
 #include "esp_heap_caps.h"
@@ -287,6 +288,8 @@ static void start_cc_wifi_scan()
     }
 }
 
+static void sync_cc_sliders();
+
 static void set_cc_open(bool open)
 {
     g_ui.cc_open = open;
@@ -297,6 +300,11 @@ static void set_cc_open(bool open)
         if (g_ui.cc_wifi_ssid) {
             lv_label_set_text(g_ui.cc_wifi_ssid, link.ssid[0] ? link.ssid : "未连接");
         }
+        int cur_b = board_display_brightness_get();
+        if (cur_b >= 5 && cur_b <= 100) g_ui.brightness = cur_b;
+        int cur_v = board_codec_volume_get();
+        if (cur_v >= 0 && cur_v <= 100) g_ui.volume = cur_v;
+        sync_cc_sliders();
         lv_obj_clear_flag(g_ui.cc_backdrop, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(g_ui.cc_panel, LV_OBJ_FLAG_HIDDEN);
         lv_obj_move_foreground(g_ui.cc_backdrop);
