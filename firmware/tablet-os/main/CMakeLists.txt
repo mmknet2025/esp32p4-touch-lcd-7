@@ -12,5 +12,5 @@ idf_component_register(
              espressif__brookesia_service_audio espressif__brookesia_mcp_utils
              espressif__brookesia_service_manager espressif__brookesia_agent_manager
              espressif__brookesia_service_helper espressif__esp_lvgl_adapter nvs_flash
-             esp_lcd lwip
+             esp_lcd lwip esp_http_client cjson
 )

@@ -2,15 +2,21 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <mutex>
 #include <vector>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "cJSON.h"
 #include "board_audio.h"
 #include "board_display.h"
 #include "board_wifi.h"
 #include "esp_heap_caps.h"
+#include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "assets/visionos_assets.h"
@@ -46,6 +52,28 @@ struct WifiApEntry {
     std::string saved_pass;
 };
 
+enum class WeatherIcon : uint8_t {
+    Sun = 0,
+    Moon,
+    Partly,
+    Cloud,
+    Rain,
+    Snow,
+};
+
+static const lv_image_dsc_t *weather_icon_dsc(WeatherIcon icon)
+{
+    switch (icon) {
+    case WeatherIcon::Sun:    return &ico_cc_sun;
+    case WeatherIcon::Moon:   return &ico_wx_moon;
+    case WeatherIcon::Partly: return &ico_wx_partly;
+    case WeatherIcon::Rain:   return &ico_wx_rain;
+    case WeatherIcon::Snow:   return &ico_wx_snow;
+    case WeatherIcon::Cloud:
+    default:                  return &ico_wx_cloud;
+    }
+}
+
 struct UiSnapshot {
     std::mutex mtx;
     bool dirty = true;
@@ -76,6 +104,10 @@ struct UiSnapshot {
     bool cover_dirty = false;
     bool cover_has_art = false;
     uint8_t cover_slot = 0;
+    bool weather_dirty = false;
+    std::string weather_temp = "--°";
+    std::string weather_summary = "南京 · 正在获取天气...";
+    WeatherIcon weather_icon = WeatherIcon::Cloud;
 };
 
 struct UiWidgets {
@@ -90,6 +122,10 @@ struct UiWidgets {
     char last_clock[8] = "--:--";
     lv_obj_t *date_lbl = nullptr;
     char last_date[32] = "";
+    lv_obj_t *weather_ico = nullptr;
+    lv_obj_t *weather_temp_lbl = nullptr;
+    std::string weather_summary = "南京 · 正在获取天气...";
+    int64_t last_weather_ok_us = 0;
 
     // Left Dock (on lv_layer_top)
     lv_obj_t *grab_l_bar = nullptr;
@@ -174,6 +210,287 @@ struct UiWidgets {
 
 UiSnapshot g_snap;
 UiWidgets g_ui;
+static TaskHandle_t g_wx_task = nullptr;
+static std::atomic<bool> g_wx_toast_on_done{false};
+
+struct WxHttpBuf {
+    char *buf = nullptr;
+    size_t len = 0;
+    size_t cap = 0;
+    bool truncated = false;
+};
+
+static esp_err_t wx_http_event_cb(esp_http_client_event_t *evt)
+{
+    if (!evt || evt->event_id != HTTP_EVENT_ON_DATA || !evt->data || evt->data_len <= 0) {
+        return ESP_OK;
+    }
+    auto *ctx = static_cast<WxHttpBuf *>(evt->user_data);
+    if (!ctx || !ctx->buf || ctx->cap <= 1) return ESP_OK;
+    size_t avail = ctx->cap - 1 - ctx->len;
+    size_t copy_n = static_cast<size_t>(evt->data_len);
+    if (copy_n > avail) {
+        copy_n = avail;
+        ctx->truncated = true;
+    }
+    if (copy_n > 0) {
+        std::memcpy(ctx->buf + ctx->len, evt->data, copy_n);
+        ctx->len += copy_n;
+        ctx->buf[ctx->len] = '\0';
+    }
+    return ESP_OK;
+}
+
+static bool wx_http_get(const char *url, WxHttpBuf *out)
+{
+    if (!url || !out || !out->buf || out->cap <= 1) return false;
+    out->len = 0;
+    out->truncated = false;
+    out->buf[0] = '\0';
+
+    esp_http_client_config_t cfg{};
+    cfg.url = url;
+    cfg.timeout_ms = 6000;
+    cfg.buffer_size = 1024;
+    cfg.buffer_size_tx = 512;
+    cfg.event_handler = wx_http_event_cb;
+    cfg.user_data = out;
+
+    esp_http_client_handle_t cli = esp_http_client_init(&cfg);
+    if (!cli) return false;
+    esp_http_client_set_header(cli, "Connection", "close");
+    esp_err_t err = esp_http_client_perform(cli);
+    int status = esp_http_client_get_status_code(cli);
+    esp_http_client_cleanup(cli);
+    return (err == ESP_OK && status == 200 && out->len > 0 && !out->truncated);
+}
+
+static void map_wmo_code(int code, bool is_day, const char **desc_out, WeatherIcon *ico_out)
+{
+    switch (code) {
+    case 0:
+        *desc_out = "晴";
+        *ico_out = is_day ? WeatherIcon::Sun : WeatherIcon::Moon;
+        return;
+    case 1:
+        *desc_out = "少云";
+        *ico_out = is_day ? WeatherIcon::Sun : WeatherIcon::Moon;
+        return;
+    case 2:
+        *desc_out = "多云";
+        *ico_out = WeatherIcon::Partly;
+        return;
+    case 3:
+        *desc_out = "阴";
+        *ico_out = WeatherIcon::Cloud;
+        return;
+    case 45:
+    case 48:
+        *desc_out = "雾";
+        *ico_out = WeatherIcon::Cloud;
+        return;
+    case 51:
+    case 53:
+    case 55:
+    case 56:
+    case 57:
+        *desc_out = "毛毛雨";
+        *ico_out = WeatherIcon::Rain;
+        return;
+    case 61:
+    case 80:
+        *desc_out = "小雨";
+        *ico_out = WeatherIcon::Rain;
+        return;
+    case 63:
+    case 81:
+        *desc_out = "中雨";
+        *ico_out = WeatherIcon::Rain;
+        return;
+    case 65:
+    case 66:
+    case 67:
+    case 82:
+        *desc_out = "大雨";
+        *ico_out = WeatherIcon::Rain;
+        return;
+    case 71:
+    case 73:
+    case 77:
+    case 85:
+        *desc_out = "小雪";
+        *ico_out = WeatherIcon::Snow;
+        return;
+    case 75:
+    case 86:
+        *desc_out = "大雪";
+        *ico_out = WeatherIcon::Snow;
+        return;
+    case 95:
+    case 96:
+    case 99:
+        *desc_out = "雷阵雨";
+        *ico_out = WeatherIcon::Rain;
+        return;
+    default:
+        *desc_out = "多云";
+        *ico_out = WeatherIcon::Cloud;
+        return;
+    }
+}
+
+static bool parse_open_meteo(const char *json, std::string &temp_out, std::string &summary_out, WeatherIcon &ico_out)
+{
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return false;
+    cJSON *cur = cJSON_GetObjectItemCaseSensitive(root, "current");
+    cJSON *t = cur ? cJSON_GetObjectItemCaseSensitive(cur, "temperature_2m") : nullptr;
+    cJSON *wc = cur ? cJSON_GetObjectItemCaseSensitive(cur, "weather_code") : nullptr;
+    cJSON *dy = cur ? cJSON_GetObjectItemCaseSensitive(cur, "is_day") : nullptr;
+    if (!cJSON_IsNumber(t) || !cJSON_IsNumber(wc)) {
+        cJSON_Delete(root);
+        return false;
+    }
+    int temp_c = static_cast<int>(std::lround(t->valuedouble));
+    int code = wc->valueint;
+    bool is_day = !cJSON_IsNumber(dy) || (dy->valueint != 0);
+    const char *desc = "多云";
+    map_wmo_code(code, is_day, &desc, &ico_out);
+
+    char tb[16];
+    char sb[64];
+    std::snprintf(tb, sizeof(tb), "%d°", temp_c);
+    std::snprintf(sb, sizeof(sb), "南京 · %d° %s", temp_c, desc);
+    temp_out = tb;
+    summary_out = sb;
+    cJSON_Delete(root);
+    return true;
+}
+
+static bool is_local_daytime()
+{
+    time_t now = time(nullptr);
+    if (now <= 1700000000L) return true;
+    struct tm tm_now {};
+    localtime_r(&now, &tm_now);
+    return (tm_now.tm_hour >= 6 && tm_now.tm_hour < 18);
+}
+
+static bool parse_itboy_fallback(const char *json, std::string &temp_out, std::string &summary_out, WeatherIcon &ico_out)
+{
+    cJSON *root = cJSON_Parse(json);
+    if (!root) return false;
+    cJSON *st = cJSON_GetObjectItemCaseSensitive(root, "status");
+    cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
+    cJSON *wendu = data ? cJSON_GetObjectItemCaseSensitive(data, "wendu") : nullptr;
+    if (!cJSON_IsNumber(st) || st->valueint != 200 || !cJSON_IsString(wendu) || !wendu->valuestring) {
+        cJSON_Delete(root);
+        return false;
+    }
+    char *endp = nullptr;
+    double val = std::strtod(wendu->valuestring, &endp);
+    if (endp == wendu->valuestring) {
+        cJSON_Delete(root);
+        return false;
+    }
+    int temp_c = static_cast<int>(std::lround(val));
+    const char *desc = "多云";
+    cJSON *fc = cJSON_GetObjectItemCaseSensitive(data, "forecast");
+    cJSON *fc0 = (cJSON_IsArray(fc) && cJSON_GetArraySize(fc) > 0) ? cJSON_GetArrayItem(fc, 0) : nullptr;
+    cJSON *tp = fc0 ? cJSON_GetObjectItemCaseSensitive(fc0, "type") : nullptr;
+    if (cJSON_IsString(tp) && tp->valuestring && tp->valuestring[0]) {
+        desc = tp->valuestring;
+    }
+    bool day = is_local_daytime();
+    if (std::strstr(desc, "雪")) {
+        ico_out = WeatherIcon::Snow;
+    } else if (std::strstr(desc, "雨") || std::strstr(desc, "雷")) {
+        ico_out = WeatherIcon::Rain;
+    } else if (std::strstr(desc, "晴")) {
+        ico_out = day ? WeatherIcon::Sun : WeatherIcon::Moon;
+    } else if (std::strstr(desc, "多云")) {
+        ico_out = WeatherIcon::Partly;
+    } else {
+        ico_out = WeatherIcon::Cloud;
+    }
+    char tb[16];
+    char sb[64];
+    std::snprintf(tb, sizeof(tb), "%d°", temp_c);
+    std::snprintf(sb, sizeof(sb), "南京 · %d° %s", temp_c, desc);
+    temp_out = tb;
+    summary_out = sb;
+    cJSON_Delete(root);
+    return true;
+}
+
+static void request_weather_refresh(bool show_toast_on_done)
+{
+    if (show_toast_on_done) g_wx_toast_on_done.store(true);
+    if (g_wx_task) xTaskNotifyGive(g_wx_task);
+}
+
+static void weather_sync_task(void *)
+{
+    constexpr size_t kBufCap = 16384;
+    static const char *kOpenMeteoUrl =
+        "http://api.open-meteo.com/v1/forecast?latitude=32.0603&longitude=118.7969"
+        "&current=temperature_2m,weather_code,is_day&timezone=Asia%2FShanghai";
+    static const char *kItboyUrl =
+        "http://t.weather.itboy.net/api/weather/city/101190101";
+
+    WxHttpBuf rx;
+    rx.cap = kBufCap;
+    rx.buf = static_cast<char *>(heap_caps_malloc(kBufCap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!rx.buf) {
+        ESP_LOGE(TAG, "wx_sync: PSRAM alloc failed");
+        g_wx_task = nullptr;
+        board_psram_task_exit();
+        return;
+    }
+
+    while (true) {
+        while (!board_wifi_service_is_connected()) {
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+        }
+        std::string temp_str, summary_str;
+        WeatherIcon ico = WeatherIcon::Cloud;
+        const char *src_name = nullptr;
+        bool ok = false;
+
+        if (wx_http_get(kOpenMeteoUrl, &rx) && parse_open_meteo(rx.buf, temp_str, summary_str, ico)) {
+            src_name = "open-meteo";
+            ok = true;
+        } else if (wx_http_get(kItboyUrl, &rx) && parse_itboy_fallback(rx.buf, temp_str, summary_str, ico)) {
+            src_name = "itboy";
+            ok = true;
+        }
+
+        if (ok) {
+            ESP_LOGI(TAG, "Weather synced (%s): %s", src_name, summary_str.c_str());
+            bool want_toast = g_wx_toast_on_done.exchange(false);
+            {
+                std::lock_guard<std::mutex> lock(g_snap.mtx);
+                g_snap.weather_temp = temp_str;
+                g_snap.weather_summary = summary_str;
+                g_snap.weather_icon = ico;
+                g_snap.weather_dirty = true;
+                if (want_toast) {
+                    g_snap.toast_msg = summary_str;
+                    g_snap.toast_dirty = true;
+                }
+            }
+        } else {
+            ESP_LOGW(TAG, "Weather sync failed (open-meteo & itboy)");
+            if (g_wx_toast_on_done.exchange(false)) {
+                std::lock_guard<std::mutex> lock(g_snap.mtx);
+                g_snap.toast_msg = "南京天气获取失败，稍后重试";
+                g_snap.toast_dirty = true;
+            }
+        }
+
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ok ? 1800000 : 60000));
+    }
+}
 
 static inline lv_color_t ink_dark() { return lv_color_hex(0x0F172A); }
 static inline lv_color_t ink_sec()  { return lv_color_hex(0x334155); }
@@ -456,13 +773,16 @@ static void refresh_timer_cb(lv_timer_t *)
     bool wifi_dirty = false;
     bool cover_dirty = false, cover_has_art = false;
     uint8_t cover_slot = 0;
+    bool wx_dirty = false;
+    std::string wx_temp, wx_summary;
+    WeatherIcon wx_icon = WeatherIcon::Cloud;
     esp_err_t wifi_err = ESP_OK;
     std::vector<WifiApEntry> wifi_aps;
     uint32_t dma_free = 0, dma_largest = 0;
     {
         std::lock_guard<std::mutex> lock(g_snap.mtx);
         if (!g_snap.dirty && !g_snap.mini_music_dirty && !g_snap.toast_dirty &&
-            !g_snap.wifi_scan_dirty && !g_snap.cover_dirty) return;
+            !g_snap.wifi_scan_dirty && !g_snap.cover_dirty && !g_snap.weather_dirty) return;
         g_snap.dirty = false;
         vs = g_snap.voice_state;
         boot_st = g_snap.boot_status;
@@ -491,6 +811,13 @@ static void refresh_timer_cb(lv_timer_t *)
             g_ui.cover_read_slot.store(cover_slot, std::memory_order_release);
         }
         g_snap.cover_dirty = false;
+        wx_dirty = g_snap.weather_dirty;
+        if (wx_dirty) {
+            wx_temp = g_snap.weather_temp;
+            wx_summary = g_snap.weather_summary;
+            wx_icon = g_snap.weather_icon;
+            g_snap.weather_dirty = false;
+        }
         dma_free = g_snap.dma_free;
         dma_largest = g_snap.dma_largest;
     }
@@ -596,6 +923,13 @@ static void refresh_timer_cb(lv_timer_t *)
 
     if (toast_dirty && !toast_msg.empty()) {
         show_toast_lvgl(toast_msg.c_str());
+    }
+
+    if (wx_dirty) {
+        if (g_ui.weather_temp_lbl) lv_label_set_text(g_ui.weather_temp_lbl, wx_temp.c_str());
+        if (g_ui.weather_ico) lv_image_set_src(g_ui.weather_ico, weather_icon_dsc(wx_icon));
+        g_ui.weather_summary = wx_summary;
+        g_ui.last_weather_ok_us = now_us;
     }
 
     if (mini_dirty && g_ui.mini_card) {
@@ -805,12 +1139,12 @@ bool init(lv_display_t *disp, const lv_font_t *zh_font, Actions actions)
     lv_obj_set_flex_flow(w_row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(w_row, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(w_row, 8, 0);
-    lv_obj_t *w_sun = lv_image_create(w_row);
-    lv_image_set_src(w_sun, &ico_cc_sun);
-    lv_obj_t *w_temp = lv_label_create(w_row);
-    lv_label_set_text(w_temp, "23°");
-    lv_obj_set_style_text_font(w_temp, &font_temp_36, 0);
-    lv_obj_set_style_text_color(w_temp, ink_white(), 0);
+    g_ui.weather_ico = lv_image_create(w_row);
+    lv_image_set_src(g_ui.weather_ico, &ico_wx_cloud);
+    g_ui.weather_temp_lbl = lv_label_create(w_row);
+    lv_label_set_text(g_ui.weather_temp_lbl, "--°");
+    lv_obj_set_style_text_font(g_ui.weather_temp_lbl, &font_temp_36, 0);
+    lv_obj_set_style_text_color(g_ui.weather_temp_lbl, ink_white(), 0);
 
     // 3. Bottom-Right Compact Mini Music Card (344x124, right=-36, bottom=-30, hidden on boot)
     g_ui.mini_card = make_vision_glass(scr, 24, 134);
@@ -961,7 +1295,11 @@ bool init(lv_display_t *disp, const lv_font_t *zh_font, Actions actions)
             int idx = static_cast<int>(reinterpret_cast<intptr_t>(lv_obj_get_user_data(static_cast<lv_obj_t *>(lv_event_get_current_target(e)))));
             set_dock_open(true);  // reset auto-hide timer
             if (idx == 0) {
-                show_toast_lvgl("南京 · 23° 晴");
+                show_toast_lvgl(g_ui.weather_summary.c_str());
+                if (g_ui.last_weather_ok_us == 0 ||
+                    (esp_timer_get_time() - g_ui.last_weather_ok_us) > 60LL * 1000000LL) {
+                    request_weather_refresh(true);
+                }
             } else if (idx == 1) {
                 cycle_wallpaper();
             } else if (idx == 2) {
@@ -1463,6 +1801,13 @@ bool init(lv_display_t *disp, const lv_font_t *zh_font, Actions actions)
     }, LV_EVENT_CLICKED, nullptr);
 
     g_ui.refresh_timer = lv_timer_create(refresh_timer_cb, 100, nullptr);
+    if (!g_wx_task) {
+        BaseType_t rc = board_psram_task_create(weather_sync_task, "wx_sync", 16384, nullptr, 3, &g_wx_task, 0);
+        if (rc != pdPASS) {
+            g_wx_task = nullptr;
+            ESP_LOGW(TAG, "Failed to start wx_sync task");
+        }
+    }
     /* 锁由 DisplayLockGuard 在函数返回时自动释放（原先此处手工 board_display_unlock()） */
     ESP_LOGI(TAG, "VisionOS ui_shell initialized (zh_font=%s)", zh_font ? "puhui30" : "montserrat24");
     return true;

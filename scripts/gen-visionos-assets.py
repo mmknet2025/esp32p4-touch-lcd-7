@@ -4,12 +4,17 @@
 import math
 import os
 import struct
+import sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = REPO_ROOT / "firmware/tablet-os/main/assets"
-WALLPAPER_SRC = Path("/home/mmknet/workspace/gen/snowlake_v12.png")
+_WALLPAPER_CANDIDATES = (
+    Path("/home/mmknet/workspace/gen/snowlake_v12.png"),
+    Path("/home/mmknet/workspace/ui-prototypes/esp32-p4-visionos-glass-20261202/snowlake_v12.png"),
+)
+WALLPAPER_SRC = next((p for p in _WALLPAPER_CANDIDATES if p.exists()), _WALLPAPER_CANDIDATES[0])
 _THIN_CANDIDATES = (
     Path("/usr/share/fonts/truetype/ibm-plex/IBMPlexSans-Regular.ttf"),
     Path("/usr/share/fonts/noto/NotoSans-Regular.ttf"),
@@ -261,6 +266,80 @@ def render_icons():
         draw_round_line(d, (12 * u + math.cos(rad) * 6.4 * u, 12 * u + math.sin(rad) * 6.4 * u),
                         (12 * u + math.cos(rad) * 9.6 * u, 12 * u + math.sin(rad) * 9.6 * u), sw)
     icons["ico_cc_sun"] = (s28, finish_canvas(im, s28))
+
+    # 15b. Weather status icons (28x28 fine-line white vectors)
+    # Moon crescent (clean silhouette cutout)
+    im, d, sc = make_canvas(s28)
+    u = (s28 * sc) / 24.0
+    m_mask = Image.new("L", im.size, 0)
+    mmd = ImageDraw.Draw(m_mask)
+    mmd.ellipse([4.5 * u, 4.0 * u, 19.5 * u, 19.0 * u], fill=255)
+    mmd.ellipse([9.2 * u, 2.4 * u, 22.8 * u, 16.0 * u], fill=0)
+    icons["ico_wx_moon"] = (s28, finish_canvas(m_mask, s28))
+
+    # Partly cloudy (sun arc behind cloud outline)
+    im, d, sc = make_canvas(s28)
+    u = (s28 * sc) / 24.0
+    sw = max(2, round(1.7 * u))
+    draw_thick_arc(d, 15.6 * u, 9.2 * u, 3.7 * u, -165, 35, sw)
+    for ang in (-110, -65, -20, 20):
+        rad = math.radians(ang)
+        draw_round_line(
+            d,
+            (15.6 * u + math.cos(rad) * 5.2 * u, 9.2 * u + math.sin(rad) * 5.2 * u),
+            (15.6 * u + math.cos(rad) * 6.5 * u, 9.2 * u + math.sin(rad) * 6.5 * u),
+            sw,
+        )
+    p_cloud_pts = [
+        (6.4 * u, 19.0 * u), (16.8 * u, 19.0 * u),
+        (19.0 * u, 18.6 * u), (20.4 * u, 16.9 * u), (20.2 * u, 14.6 * u),
+        (19.0 * u, 12.6 * u), (16.8 * u, 11.8 * u),
+        (15.5 * u, 8.7 * u), (12.2 * u, 7.6 * u), (9.1 * u, 8.9 * u), (7.6 * u, 11.3 * u),
+        (4.8 * u, 11.9 * u), (3.4 * u, 14.3 * u), (3.9 * u, 17.2 * u), (6.4 * u, 19.0 * u),
+    ]
+    d.line(p_cloud_pts, fill=255, width=sw, joint="curve")
+    icons["ico_wx_partly"] = (s28, finish_canvas(im, s28))
+
+    # Overcast / Cloud
+    im, d, sc = make_canvas(s28)
+    u = (s28 * sc) / 24.0
+    sw = max(2, round(1.8 * u))
+    c_cloud_pts = [
+        (6.2 * u, 17.4 * u), (17.2 * u, 17.4 * u),
+        (19.5 * u, 17.0 * u), (21.0 * u, 15.1 * u), (20.8 * u, 12.6 * u),
+        (19.5 * u, 10.5 * u), (17.1 * u, 9.7 * u),
+        (15.7 * u, 6.4 * u), (12.2 * u, 5.2 * u), (8.9 * u, 6.6 * u), (7.3 * u, 9.2 * u),
+        (4.5 * u, 9.9 * u), (3.0 * u, 12.5 * u), (3.6 * u, 15.6 * u), (6.2 * u, 17.4 * u),
+    ]
+    d.line(c_cloud_pts, fill=255, width=sw, joint="curve")
+    icons["ico_wx_cloud"] = (s28, finish_canvas(im, s28))
+
+    # Rain (cloud shifted up + 3 rounded diagonal drops)
+    im, d, sc = make_canvas(s28)
+    u = (s28 * sc) / 24.0
+    sw = max(2, round(1.75 * u))
+    r_cloud_pts = [(x, y - 2.3 * u) for (x, y) in c_cloud_pts]
+    d.line(r_cloud_pts, fill=255, width=sw, joint="curve")
+    for rx in (8.0, 12.0, 16.0):
+        draw_round_line(d, (rx * u, 17.5 * u), ((rx - 1.4) * u, 21.0 * u), sw)
+    icons["ico_wx_rain"] = (s28, finish_canvas(im, s28))
+
+    # Snow (6-arm crisp snowflake with V-ticks)
+    im, d, sc = make_canvas(s28)
+    u = (s28 * sc) / 24.0
+    sw = max(2, round(1.65 * u))
+    cx, cy = 12.0 * u, 12.0 * u
+    for deg in (0, 60, 120):
+        rad = math.radians(deg)
+        dx, dy = math.cos(rad) * 7.8 * u, math.sin(rad) * 7.8 * u
+        draw_round_line(d, (cx - dx, cy - dy), (cx + dx, cy + dy), sw)
+        for sign in (-1.0, 1.0):
+            bx = cx + sign * math.cos(rad) * 5.2 * u
+            by = cy + sign * math.sin(rad) * 5.2 * u
+            for twig in (-38, 38):
+                trad = math.radians(deg + twig)
+                draw_round_line(d, (bx, by), (bx + sign * math.cos(trad) * 2.5 * u, by + sign * math.sin(trad) * 2.5 * u), sw)
+    icons["ico_wx_snow"] = (s28, finish_canvas(im, s28))
 
     im, d, sc = make_canvas(s28)
     u = (s28 * sc) / 24.0
@@ -611,6 +690,9 @@ def build_sparse_font_c(var_name, char_font_pairs, fallback_expr, extern_decl=No
 
 
 if __name__ == "__main__":
-    generate_wallpaper_rgb565()
-    render_icons()
-    generate_thin_clock_font()
+    if "--icons-only" in sys.argv[1:]:
+        render_icons()
+    else:
+        generate_wallpaper_rgb565()
+        render_icons()
+        generate_thin_clock_font()
