@@ -207,7 +207,7 @@ dependencies:
       type: service
     version: 0.5.3
   espressif/dl_fft:
-    component_hash: 9b7287ae3e8a23ec55b7ce325cdbf9f9c06243eacacbea77235220ca95f30ca0
+    component_hash: 3d61c4af15927cea37c6720ef4c12a6217569f6604cbd6f24bcaa6449c7a4acc
     dependencies:
     - name: idf
       require: private
@@ -215,7 +215,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 0.8.1
+    version: 0.8.2
   espressif/eppp_link:
     component_hash: 37eec7e7e8316f530a9e5a5531339bf2c297540f57b1c1135158579434db45e1
     dependencies:
@@ -551,7 +551,7 @@ dependencies:
       type: service
     version: 1.2.2
   espressif/esp_lv_decoder:
-    component_hash: e516e65106a78e973d031c8125441b8a9bf2deaefd7dfb06db47eb3de20827ec
+    component_hash: 7d85602aff0c68073c97f1f395905b951eaa168652a5bcc21639458971b3ac9a
     dependencies:
     - name: espressif/esp_new_jpeg
       registry_url: https://components.espressif.com
@@ -573,7 +573,7 @@ dependencies:
       require: private
       version: '>=8.3,<10'
     source:
-      registry_url: https://components.espressif.com
+      registry_url: https://components.espressif.com/
       type: service
     targets:
     - esp32
@@ -587,7 +587,7 @@ dependencies:
     - esp32c6
     - esp32c61
     - esp32h4
-    version: 0.5.1
+    version: 0.5.2
   espressif/esp_lv_fs:
     component_hash: 66896007884b817df34c964f9a114fff538ee2674e99fee7159162498b93f94b
     dependencies:
@@ -611,7 +611,7 @@ dependencies:
       type: service
     version: 1.0.1
   espressif/esp_lvgl_adapter:
-    component_hash: d847dad12740c7537d65043171843d70ec490c492c7df9cf3a6915d85f761c37
+    component_hash: d15d711aab4ce56c5e944df16ad0ce4a0c382fa4d0b870ceb558bb81cd7c4190
     dependencies:
     - name: espressif/button
       registry_url: https://components.espressif.com
@@ -647,7 +647,7 @@ dependencies:
     source:
       registry_url: https://components.espressif.com/
       type: service
-    version: 0.8.0~1
+    version: 0.8.1
   espressif/esp_mmap_assets:
     component_hash: 42310c362596de2a37248c2937b1754bc29cd0356b9839e2a77cf791e6bcdde1
     dependencies:
@@ -1095,6 +1095,7 @@ direct_dependencies:
 - espressif/esp_hosted
 - espressif/esp_lcd_ili9881c
 - espressif/esp_lcd_touch_gt911
+- espressif/esp_lv_decoder
 - espressif/esp_lvgl_adapter
 - espressif/esp_sccb_intf
 - espressif/esp_websocket_client
@@ -1108,6 +1109,6 @@ direct_dependencies:
 - idf
 - lvgl/lvgl
 - waveshare/waveshare_boards
-manifest_hash: dc9eee16d4871a514e6c2b83427f5f066a3f1af63f9cfa8bf33a9be7215a9071
+manifest_hash: 4872339b6f9af120c839b039040e01fdb8e323f5b168be9221d49e544c994d9e
 target: esp32p4
 version: 3.0.0
