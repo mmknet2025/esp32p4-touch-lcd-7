@@ -22,6 +22,7 @@
 #include "brookesia/hal_interface/interfaces/network/connectivity.hpp"
 #include "brookesia/hal_interface/interfaces/network/sntp_client.hpp"
 #include "XiaozhiAudioProcessor.hpp"
+#include "playout_prebuffer.hpp"
 #include "audio_player.h"
 
 #include "freertos/FreeRTOS.h"
@@ -134,13 +135,26 @@ public:
     void stop() override;
     bool is_started() const override { return started_.load(); }
     bool feed_data(const uint8_t *data, size_t size) override;
+    void flush_tail();
+    void discard_prebuffer();
 
 private:
+    bool write_pcm_locked(const int16_t *pcm, size_t samples);
+
+    std::mutex dec_mtx_;
     void *opus_dec_ = nullptr;
     std::atomic<bool> started_{false};
     uint32_t sample_rate_ = 16000;
     int16_t *pcm_out_ = nullptr;
     size_t pcm_out_cap_ = 0;
+    PlayoutPrebuffer prebuf_;
+    bool priming_ = true;
+    bool first_write_ = true;
+    uint32_t last_tx_underrun_ = 0;
+    uint32_t rebuffer_count_ = 0;
+    uint32_t underrun_events_ = 0;
+    uint32_t frames_decoded_ = 0;
+    int64_t last_write_us_ = 0;
 };
 
 // ---------------------------------------------------------------------------

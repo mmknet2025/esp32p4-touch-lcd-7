@@ -33,6 +33,8 @@ namespace glue {
 // B2: 语音处理/唤醒词时序控制（agent 经 extern "C" 调用，对齐生产 start_dialogue_turn/TTS_START/finish_dialogue_turn）
 static std::mutex g_enc_mtx;
 static Encoder *g_active_enc = nullptr;
+static std::mutex g_dec_mtx;
+static Decoder *g_active_dec = nullptr;
 static std::atomic<bool> g_local_playing{false};
 static std::atomic<bool> g_tts_speaking{false};
 static std::atomic<int64_t> g_playback_start_us{0};
@@ -98,6 +100,15 @@ extern "C" void glue_encoder_set_tts_speaking(bool on)
     g_tts_speaking.store(on);
     if (on) {
         g_playback_start_us.store(esp_timer_get_time());
+    } else {
+        Decoder *dec = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(g_dec_mtx);
+            dec = g_active_dec;
+        }
+        if (dec) {
+            dec->flush_tail();
+        }
     }
     sync_wake_strict();
 }
@@ -109,6 +120,16 @@ extern "C" void glue_set_chime_enabled(bool on)
 
 extern "C" void glue_play_chime(void)
 {
+    {
+        Decoder *dec = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(g_dec_mtx);
+            dec = g_active_dec;
+        }
+        if (dec) {
+            dec->discard_prebuffer();
+        }
+    }
     if (!g_chime_enabled.load(std::memory_order_acquire) || g_local_playing.load()) {
         return;  // 用户关闭提示音或避免与 audio_player 争抢 I2S 输出
     }
@@ -669,8 +690,27 @@ Decoder::~Decoder()
     if (started_.load()) stop();
 }
 
+bool Decoder::write_pcm_locked(const int16_t *pcm, size_t samples)
+{
+    const uint32_t before = board_i2s_get_tx_underrun_count();
+    if (board_audio_write_tts_mono(pcm, samples, sample_rate_) != ESP_OK) {
+        return false;
+    }
+    last_write_us_ = esp_timer_get_time();
+    const uint32_t after = board_i2s_get_tx_underrun_count();
+    if (!first_write_) {
+        underrun_events_ += (after - last_tx_underrun_);
+    } else {
+        underrun_events_ += (after - before);
+        first_write_ = false;
+    }
+    last_tx_underrun_ = after;
+    return true;
+}
+
 bool Decoder::start(const DecoderDynamicConfig &config)
 {
+    std::lock_guard<std::mutex> dlk(dec_mtx_);
     if (started_.load()) return true;
     sample_rate_ = config.general.sample_rate;
     esp_opus_dec_cfg_t dec = ESP_OPUS_DEC_CONFIG_DEFAULT();
@@ -685,14 +725,30 @@ bool Decoder::start(const DecoderDynamicConfig &config)
     pcm_out_cap_ = config.general.sample_rate / 1000 * 120 * config.general.channels;  // 最长 120ms 帧
     pcm_out_ = static_cast<int16_t *>(heap_caps_malloc(pcm_out_cap_ * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!pcm_out_) { esp_opus_dec_close(opus_dec_); opus_dec_ = nullptr; return false; }
+    if (!prebuf_.init(sample_rate_, PlayoutPrebuffer::DEFAULT_DELAY_MS)) {
+        ESP_LOGW(TAG, "Decoder: prebuffer alloc failed, falling back to direct write");
+    }
+    priming_ = true;
+    first_write_ = true;
+    last_tx_underrun_ = board_i2s_get_tx_underrun_count();
+    rebuffer_count_ = 0;
+    underrun_events_ = 0;
+    frames_decoded_ = 0;
+    last_write_us_ = 0;
     board_codec_ensure_tts_output();
     started_.store(true);
-    ESP_LOGI(TAG, "Decoder started (%lu Hz, %u ch)", (unsigned long)sample_rate_, config.general.channels);
+    {
+        std::lock_guard<std::mutex> glk(g_dec_mtx);
+        g_active_dec = this;
+    }
+    ESP_LOGI(TAG, "Decoder started (%lu Hz, %u ch, prebuf=%u ms)",
+             (unsigned long)sample_rate_, config.general.channels, prebuf_.delay_ms());
     return true;
 }
 
 bool Decoder::feed_data(const uint8_t *data, size_t size)
 {
+    std::lock_guard<std::mutex> dlk(dec_mtx_);
     if (!started_.load() || !opus_dec_) return false;
     esp_audio_dec_in_raw_t in = {};
     in.buffer = const_cast<uint8_t *>(data);
@@ -704,16 +760,90 @@ bool Decoder::feed_data(const uint8_t *data, size_t size)
     if (esp_opus_dec_decode(opus_dec_, &in, &out, &info) != ESP_AUDIO_ERR_OK || out.decoded_size == 0) {
         return false;
     }
-    size_t samples = out.decoded_size / sizeof(int16_t);
-    return board_audio_write_tts_mono(pcm_out_, samples, sample_rate_) == ESP_OK;
+    const size_t samples = out.decoded_size / sizeof(int16_t);
+    ++frames_decoded_;
+    if (prebuf_.capacity() == 0) {
+        return write_pcm_locked(pcm_out_, samples);
+    }
+
+    const int64_t now_us = esp_timer_get_time();
+    const uint32_t now_ms = static_cast<uint32_t>(now_us / 1000);
+    if (!first_write_ && !priming_) {
+        const uint32_t cur_ur = board_i2s_get_tx_underrun_count();
+        const bool dma_starved = (cur_ur != last_tx_underrun_);
+        const bool gap_reprime = (last_write_us_ > 0) &&
+            ((now_us - last_write_us_) > static_cast<int64_t>(prebuf_.delay_ms()) * 1000LL);
+        if (dma_starved || gap_reprime) {
+            if (dma_starved) {
+                underrun_events_ += (cur_ur - last_tx_underrun_);
+                last_tx_underrun_ = cur_ur;
+            }
+            priming_ = true;
+            ++rebuffer_count_;
+        }
+    }
+
+    if (priming_) {
+        if (!prebuf_.append(pcm_out_, samples, now_ms)) {
+            if (!prebuf_.empty() && !write_pcm_locked(prebuf_.data(), prebuf_.size())) {
+                prebuf_.clear();
+                return false;
+            }
+            prebuf_.clear();
+            priming_ = false;
+            return write_pcm_locked(pcm_out_, samples);
+        }
+        if (prebuf_.ready(now_ms, true)) {
+            const bool ok = write_pcm_locked(prebuf_.data(), prebuf_.size());
+            prebuf_.clear();
+            priming_ = false;
+            return ok;
+        }
+        return true;
+    }
+    return write_pcm_locked(pcm_out_, samples);
+}
+
+void Decoder::flush_tail()
+{
+    std::lock_guard<std::mutex> dlk(dec_mtx_);
+    if (!started_.load()) return;
+    if (!prebuf_.empty()) {
+        write_pcm_locked(prebuf_.data(), prebuf_.size());
+        prebuf_.clear();
+    }
+    priming_ = true;
+}
+
+void Decoder::discard_prebuffer()
+{
+    std::lock_guard<std::mutex> dlk(dec_mtx_);
+    prebuf_.clear();
+    priming_ = true;
 }
 
 void Decoder::stop()
 {
+    {
+        std::lock_guard<std::mutex> glk(g_dec_mtx);
+        if (g_active_dec == this) {
+            g_active_dec = nullptr;
+        }
+    }
+    std::lock_guard<std::mutex> dlk(dec_mtx_);
     if (!started_.exchange(false)) return;
+    const uint32_t frames = frames_decoded_;
+    const uint32_t rebufs = rebuffer_count_;
+    const uint32_t ur = underrun_events_;
+    const bool had_audio = !first_write_ || !prebuf_.empty();
+    prebuf_.deinit();
     if (opus_dec_) { esp_opus_dec_close(opus_dec_); opus_dec_ = nullptr; }
     if (pcm_out_) { heap_caps_free(pcm_out_); pcm_out_ = nullptr; }
-    ESP_LOGI(TAG, "Decoder stopped");
+    if (had_audio && !g_local_playing.load(std::memory_order_acquire)) {
+        board_audio_flush_tts_silence();
+    }
+    ESP_LOGI(TAG, "Decoder stopped (frames=%lu rebuffers=%lu tx_underruns=%lu)",
+             (unsigned long)frames, (unsigned long)rebufs, (unsigned long)ur);
 }
 
 // ===========================================================================

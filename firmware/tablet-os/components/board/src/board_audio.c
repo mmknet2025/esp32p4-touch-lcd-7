@@ -506,6 +506,21 @@ esp_err_t board_audio_write_tts_mono(const int16_t *pcm, size_t samples, uint32_
     return board_i2s_write(out, need_samples * sizeof(int16_t), &bw, 200);
 }
 
+esp_err_t board_audio_flush_tts_silence(void)
+{
+    /* Flush ~60 ms of zero frames into the active I2S TX DMA ring without closing ES8311/ES7210 */
+    static const int16_t k_zero_chunk[BOARD_I2S_DMA_FRAME_NUM * 2] = {0};
+    const int blocks = s_duplex_48k ? BOARD_I2S_DMA_DESC_NUM : 4;
+    for (int i = 0; i < blocks; ++i) {
+        size_t bw = 0;
+        esp_err_t ret = board_i2s_write((void *)k_zero_chunk, sizeof(k_zero_chunk), &bw, 50);
+        if (ret != ESP_OK) {
+            return ret;
+        }
+    }
+    return ESP_OK;
+}
+
 void board_music_register_mcp_ops(const board_music_mcp_ops_t *ops)
 {
     portENTER_CRITICAL(&s_music_meta_mux);

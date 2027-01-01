@@ -372,6 +372,10 @@ bool board_audio_is_duplex_48k_mode(void);
  * @brief Write decoded Xiaozhi TTS mono PCM (24 kHz or 16 kHz) directly to the open 48 kHz stereo ES8311 bus.
  */
 esp_err_t board_audio_write_tts_mono(const int16_t *pcm, size_t samples, uint32_t sample_rate);
+/**
+ * @brief Flush residual TTS audio from I2S TX DMA with ~60 ms of zero samples without closing ES8311/ES7210.
+ */
+esp_err_t board_audio_flush_tts_silence(void);
 
 /* Decoupled Xiaozhi MCP music tool dispatch table (registered by MusicPlayer, called by XiaozhiDeveloperTools) */
 typedef struct {

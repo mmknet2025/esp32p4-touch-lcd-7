@@ -17,8 +17,10 @@
 #endif
 #define ESP_UTILS_LOG_TAG "BS:App:Hermes"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <cstdlib>
 #include <ctime>
 #include <algorithm>
@@ -112,6 +114,7 @@ LV_FONT_DECLARE(font_puhui_20_4);
 /* ---- 会话与后台通信状态（API_KEY 与默认会话存 NVS，固件 bin 零明文密钥） ---- */
 static char s_api_key[96]        = CONFIG_HERMES_TERMINAL_KEY;
 static char s_active_session[96] = CONFIG_HERMES_TERMINAL_SESSION;
+static char s_tablet_session[96] = CONFIG_HERMES_TERMINAL_SESSION;
 static char s_active_title[96]   = "平板 · 独立会话";
 
 static bool s_nvs_loaded = false;
@@ -129,22 +132,31 @@ static void load_hermes_nvs_config(void)
         if (nvs_get_str(h, "session", s_active_session, &len) != ESP_OK || !s_active_session[0]) {
             snprintf(s_active_session, sizeof(s_active_session), "%s", CONFIG_HERMES_TERMINAL_SESSION);
         }
+        len = sizeof(s_tablet_session);
+        if (nvs_get_str(h, "tablet_sess", s_tablet_session, &len) != ESP_OK || !s_tablet_session[0]) {
+            if (strncmp(s_active_session, "api_", 4) == 0) {
+                snprintf(s_tablet_session, sizeof(s_tablet_session), "%s", s_active_session);
+            } else {
+                snprintf(s_tablet_session, sizeof(s_tablet_session), "%s", CONFIG_HERMES_TERMINAL_SESSION);
+            }
+        }
         nvs_close(h);
     }
 }
 
-static void save_hermes_nvs_config(const char *key, const char *session)
+static void save_hermes_nvs_config(const char *key, const char *session, const char *tablet_sess = nullptr)
 {
     nvs_handle_t h = 0;
     if (nvs_open("hermes", NVS_READWRITE, &h) == ESP_OK) {
         if (key && *key) nvs_set_str(h, "api_key", key);
         if (session && *session) nvs_set_str(h, "session", session);
+        if (tablet_sess && *tablet_sess) nvs_set_str(h, "tablet_sess", tablet_sess);
         nvs_commit(h);
         nvs_close(h);
     }
 }
 
-EXT_RAM_BSS_ATTR static char s_result[12288];
+EXT_RAM_BSS_ATTR static char s_result[24576];
 static char *s_history_buf = nullptr;        /* PSRAM 12KB：跨端会话历史独立缓冲，避免与对话 s_result 竞争 */
 static char s_status_note[96] = "就绪 · 1/3";
 static std::atomic<bool> s_busy{false};         /* 仅保护对话/语音主任务，不被后台同步锁死 */
@@ -226,7 +238,7 @@ static BaseType_t spawn_psram_task(TaskFunction_t fn, const char *name, uint32_t
 
 /* ---- SSE 流式输出状态（受 s_ht_mtx 保护） ---- */
 static char s_stream_tool[128] = "";
-EXT_RAM_BSS_ATTR static char s_stream_acc[12288];
+EXT_RAM_BSS_ATTR static char s_stream_acc[24576];
 static std::atomic<size_t> s_stream_len{0};
 static size_t s_stream_flushed = 0;
 static std::atomic<bool> s_stream_dirty{false};
@@ -238,14 +250,14 @@ static std::atomic<bool> s_stop_requested{false};
 static constexpr int CMD_CARD_MAX = 6;
 struct CardDef { char title[48]; char sub[160]; char prompt[320]; int accent; };
 static const CardDef kDefaultCmds[CMD_CARD_MAX] = {
-    { "完全升级", "本机工作站全链路升级体检（apt/驱动/三条产线/NAS/Hermes），列差异等拍板",
-      "完全升级：先跑完整升级体检，分列可升级项、风险项与有意不动项，等我拍板再执行", 0 },
-    { "知识库审计", "Vault 2.0 完整四步审计（探针/--live/断链/记忆库体检）",
-      "跑一轮知识库完全审计（按 vault-audit 标准四步：探针体检 + vault_audit_v2 四档含 --live + vault-link-audit + 记忆库体检），结论先出", 2 },
+    { "完全升级", "Omarchy 外源栈升级（避让系统包 · 覆盖双产线/NAS/插件）",
+      "完全升级：跑外源栈升级体检（避让 pacman 系统包），低风险自动升，双产线/NAS/插件等风险项列差异等我拍板", 0 },
+    { "知识库审计", "Vault 3.0 一键完整审计（43探针/全量/断链/C28-SSOT/记忆库）",
+      "跑一轮知识库完整审计：直接执行 vault-full-audit（按 vault-audit 技能），同步核查 pending 记忆队列与 C17 原始命中，结论先出", 2 },
     { "继续", "衔接最近会话，核实现场状态并分列已完成与待你定",
       "继续上次未完任务，先核实现场状态，分列已完成与待你定", 1 },
-    { "状态", "检查主机 GPU/P2P、三条生产线（端口+模型名）、网关与磁盘",
-      "检查当前系统状态：GPU/P2P、三条生产线（端口+模型名）、网关与磁盘余量，结论先出", 3 },
+    { "状态", "检查 GPU/P2P、8090-1card-basalt-qwen4-35b-stq32 / 8091-2card-basalt-muse-glimmer-30b-stq350、网关与磁盘",
+      "检查当前系统状态：GPU/P2P、本地推理双线（8090-1card-basalt-qwen4-35b-stq32 与 8091-2card-basalt-muse-glimmer-30b-stq350）、网关与磁盘余量，结论先出", 3 },
     { "巡检", "扫描 errors.log、Cron 状态与活跃 systemd 用户单元",
       "检查后台 errors.log、Cron 最近执行状态与活跃 systemd 用户单元有无异常", 0 },
     { "今日日志", "汇总今天 Gulong_Vault/log.md 已完成事项与悬而未决项",
@@ -266,11 +278,13 @@ static std::atomic<bool> s_cards_busy{false};
 static int64_t s_cards_fetch_ms = 0;
 
 /* ---- 自动化交付箱：cron 真实产出（/briefs），非对话派单 ---- */
+static constexpr int JOB_CARD_MAX = 12;
 struct JobItem { char id[16]; char name[64]; char schedule[48]; char last_run[24]; char status[16]; bool has_output; };
-EXT_RAM_BSS_ATTR static JobItem s_jobs[6];
+EXT_RAM_BSS_ATTR static JobItem s_jobs[JOB_CARD_MAX];
 static int s_jobs_count = 0;
 static std::atomic<bool> s_jobs_ready{false};
 static std::atomic<bool> s_jobs_busy{false};
+static std::atomic<bool> s_jobs_manual_refresh{false};
 static int64_t s_jobs_fetch_ms = 0;
 static char s_read_title[64];
 static char *s_read_buf = nullptr;          /* PSRAM 48KB，全文阅读 */
@@ -289,7 +303,7 @@ static lv_color_t card_accent(int a)
 #ifndef CONFIG_HERMES_VOICE_PORT
 #   define CONFIG_HERMES_VOICE_PORT 8643
 #endif
-enum { VOICE_IDLE = 0, VOICE_REC, VOICE_WAIT, VOICE_PLAY };
+enum { VOICE_IDLE = 0, VOICE_REC, VOICE_WAIT };
 static std::atomic<int>  s_voice_state{VOICE_IDLE};
 static std::atomic<bool> s_voice_stop_rec{false};
 static std::atomic<bool> s_voice_ui{false};
@@ -708,6 +722,35 @@ static bool hermes_chat_stream(const char *prompt, char *out, size_t out_len)
             snprintf(s_stream_tool, sizeof(s_stream_tool), "工具异常: %s", tn_safe);
             s_stream_dirty = true;
             ht_unlock();
+        } else if (strcmp(cur_event, "tool.progress") == 0) {
+            const cJSON *tn = cJSON_GetObjectItemCaseSensitive(root, "tool_name");
+            const char *raw_tn = (cJSON_IsString(tn) && tn->valuestring && tn->valuestring[0]) ? tn->valuestring : "";
+            ht_lock();
+            if (strcmp(raw_tn, "_thinking") == 0 || !raw_tn[0]) {
+                snprintf(s_stream_tool, sizeof(s_stream_tool), "Hermes 深度思考中…");
+            } else {
+                char tn_safe[49];
+                utf8_copy_safe(tn_safe, sizeof(tn_safe), raw_tn);
+                snprintf(s_stream_tool, sizeof(s_stream_tool), "工具进度: %s…", tn_safe);
+            }
+            s_stream_dirty = true;
+            ht_unlock();
+        } else if (strcmp(cur_event, "assistant.commentary") == 0) {
+            const cJSON *tx = cJSON_GetObjectItemCaseSensitive(root, "text");
+            if (cJSON_IsString(tx) && tx->valuestring && tx->valuestring[0]) {
+                char cm_safe[64];
+                utf8_copy_safe(cm_safe, sizeof(cm_safe), tx->valuestring);
+                ht_lock();
+                snprintf(s_stream_tool, sizeof(s_stream_tool), "进展: %s", cm_safe);
+                s_stream_dirty = true;
+                ht_unlock();
+            }
+        } else if (strcmp(cur_event, "approval.request") == 0) {
+            ht_lock();
+            snprintf(s_stream_tool, sizeof(s_stream_tool), "需要桌面/手机确认审批");
+            s_stream_dirty = true;
+            ht_unlock();
+            stream_append_delta("\n【需要审批】主机正在等待危险操作确认，请在桌面或手机 App 批准后继续。\n");
         } else if (strcmp(cur_event, "assistant.completed") == 0) {
             const cJSON *intr = cJSON_GetObjectItemCaseSensitive(root, "interrupted");
             const cJSON *comp = cJSON_GetObjectItemCaseSensitive(root, "completed");
@@ -968,17 +1011,45 @@ static int stream_connect()
     }
     int one = 1;
     setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    struct timeval tv_conn = {};
-    tv_conn.tv_sec = 0;
-    tv_conn.tv_usec = 600000;   /* 局域网建连超时 600ms：在线秒连、离线快降级 */
-    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv_conn, sizeof(tv_conn));
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv_conn, sizeof(tv_conn));
+    int flags = fcntl(sock, F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(sock, F_SETFL, flags | O_NONBLOCK);
+    }
     int conn_rc = connect(sock, res->ai_addr, res->ai_addrlen);
     freeaddrinfo(res);
     if (conn_rc < 0) {
-        close(sock);
-        return -1;
+        if (errno != EINPROGRESS) {
+            close(sock);
+            return -1;
+        }
+        fd_set wfds, efds;
+        FD_ZERO(&wfds);
+        FD_ZERO(&efds);
+        FD_SET(sock, &wfds);
+        FD_SET(sock, &efds);
+        struct timeval tv_sel = {};
+        tv_sel.tv_sec = 0;
+        tv_sel.tv_usec = 600000;   /* 局域网非阻塞建连硬超时 600ms：在线秒连、离线/丢包快降级 */
+        int sel_rc = select(sock + 1, nullptr, &wfds, &efds, &tv_sel);
+        if (sel_rc <= 0) {
+            close(sock);
+            return -1;
+        }
+        int so_err = 0;
+        socklen_t so_len = sizeof(so_err);
+        if (getsockopt(sock, SOL_SOCKET, SO_ERROR, &so_err, &so_len) < 0 || so_err != 0) {
+            close(sock);
+            return -1;
+        }
     }
+    if (flags >= 0) {
+        fcntl(sock, F_SETFL, flags);
+    }
+    struct timeval tv_conn = {};
+    tv_conn.tv_sec = 0;
+    tv_conn.tv_usec = 600000;
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv_conn, sizeof(tv_conn));
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv_conn, sizeof(tv_conn));
     char session_copy[96];
     ht_lock();
     sanitize_token_id(s_active_session, session_copy, sizeof(session_copy));
@@ -1391,9 +1462,9 @@ static int cards_fill(cJSON *arr, CardDef *dst, int max)
         cJSON *s = cJSON_GetObjectItem(it, "sub");
         cJSON *p = cJSON_GetObjectItem(it, "prompt");
         cJSON *a = cJSON_GetObjectItem(it, "accent");
-        if (cJSON_IsString(t)) snprintf(dst[i].title, sizeof(dst[i].title), "%s", t->valuestring);
-        if (cJSON_IsString(s)) snprintf(dst[i].sub, sizeof(dst[i].sub), "%s", s->valuestring);
-        if (cJSON_IsString(p)) snprintf(dst[i].prompt, sizeof(dst[i].prompt), "%s", p->valuestring);
+        if (cJSON_IsString(t)) utf8_copy_safe(dst[i].title, sizeof(dst[i].title), t->valuestring);
+        if (cJSON_IsString(s)) utf8_copy_safe(dst[i].sub, sizeof(dst[i].sub), s->valuestring);
+        if (cJSON_IsString(p)) utf8_copy_safe(dst[i].prompt, sizeof(dst[i].prompt), p->valuestring);
         dst[i].accent = accent_from_str(cJSON_IsString(a) ? a->valuestring : nullptr);
     }
     return n;
@@ -1436,7 +1507,7 @@ static void http_briefs_task(void *)
             cJSON *arr = root ? cJSON_GetObjectItem(root, "jobs") : nullptr;
             if (cJSON_IsArray(arr)) {
                 int n = cJSON_GetArraySize(arr);
-                if (n > 6) n = 6;
+                if (n > JOB_CARD_MAX) n = JOB_CARD_MAX;
                 ht_lock();
                 for (int i = 0; i < n; i++) {
                     cJSON *it = cJSON_GetArrayItem(arr, i);
@@ -1453,8 +1524,15 @@ static void http_briefs_task(void *)
                 s_jobs_ready = true;
             }
             if (root) cJSON_Delete(root);
+        } else if (s_jobs_manual_refresh.exchange(false)) {
+            ht_lock();
+            snprintf(s_toast, sizeof(s_toast), "[自动任务刷新失败 HTTP %d]", st);
+            s_toast_ready = true;
+            ht_unlock();
         }
         heap_caps_free(resp);
+    } else {
+        s_jobs_manual_refresh.store(false);
     }
     s_jobs_busy = false;
     board_psram_task_exit();
@@ -1538,7 +1616,9 @@ static void http_run_task(void *arg)
         char name_safe[25];
         utf8_copy_safe(name_safe, sizeof(name_safe), job_name);
         if (st == 200) {
-            snprintf(s_toast, sizeof(s_toast), "已触发「%s」· 切舱刷新看状态", name_safe);
+            snprintf(s_toast, sizeof(s_toast), "已触发「%s」· 点右上角刷新看状态", name_safe);
+        } else if (st == 409) {
+            snprintf(s_toast, sizeof(s_toast), "「%s」正在运行中，请稍候刷新", name_safe);
         } else {
             snprintf(s_toast, sizeof(s_toast), "[触发失败 HTTP %d]", st);
         }
@@ -1564,13 +1644,15 @@ static void http_sync_task(void *arg)
 
     char key_copy[96];
     char session_copy[96];
+    char tablet_copy[96];
     ht_lock();
     snprintf(key_copy, sizeof(key_copy), "%s", s_api_key);
     sanitize_token_id(s_active_session, session_copy, sizeof(session_copy));
+    sanitize_token_id(s_tablet_session, tablet_copy, sizeof(tablet_copy));
     ht_unlock();
 
-    /* 0. 若 NVS/内存中尚未配置 api_key，先从局域网桥接 /config 拉取并写入 NVS（免固件明文存 key） */
-    if (!key_copy[0]) {
+    /* 0. 若 api_key 未配置或独立平板会话 ID 仍为占位符，从局域网桥接 /config 拉取并固化 */
+    if (!key_copy[0] || !tablet_copy[0] || strcmp(tablet_copy, "tablet") == 0) {
         int cst = bridge_http("/config", HTTP_METHOD_GET, nullptr, 0, nullptr, resp, 24576);
         if (cst == 200) {
             cJSON *croot = cJSON_Parse(resp);
@@ -1579,15 +1661,26 @@ static void http_sync_task(void *arg)
                 const cJSON *js = cJSON_GetObjectItemCaseSensitive(croot, "session");
                 const char *kval = (cJSON_IsString(jk) && jk->valuestring) ? jk->valuestring : "";
                 const char *sval = (cJSON_IsString(js) && js->valuestring) ? js->valuestring : "";
-                if (*kval) {
-                    ht_lock();
+                bool changed = false;
+                ht_lock();
+                if (*kval && strcmp(s_api_key, kval) != 0) {
                     snprintf(s_api_key, sizeof(s_api_key), "%s", kval);
-                    if (!s_active_session[0] || strcmp(s_active_session, "tablet") == 0) {
-                        if (*sval) snprintf(s_active_session, sizeof(s_active_session), "%s", sval);
+                    changed = true;
+                }
+                if (*sval && (!s_tablet_session[0] || strcmp(s_tablet_session, "tablet") == 0)) {
+                    snprintf(s_tablet_session, sizeof(s_tablet_session), "%s", sval);
+                    changed = true;
+                }
+                if (!s_active_session[0] || strcmp(s_active_session, "tablet") == 0) {
+                    if (*sval) {
+                        snprintf(s_active_session, sizeof(s_active_session), "%s", sval);
+                        changed = true;
                     }
-                    snprintf(session_copy, sizeof(session_copy), "%s", s_active_session);
-                    ht_unlock();
-                    /* 延后到 LVGL 内部 SRAM 主线程落盘 NVS，避免 PSRAM 栈任务写 Flash */
+                }
+                snprintf(session_copy, sizeof(session_copy), "%s", s_active_session);
+                snprintf(tablet_copy, sizeof(tablet_copy), "%s", s_tablet_session);
+                ht_unlock();
+                if (changed) {
                     s_nvs_save_pending = true;
                 }
                 cJSON_Delete(croot);
@@ -1595,13 +1688,14 @@ static void http_sync_task(void *arg)
         }
     }
 
-    /* 1. 拉最近活跃会话列表 */
-    int st = hermes_http_request("/api/sessions?limit=4", HTTP_METHOD_GET, nullptr, resp, 24576);
+    /* 1. 拉最近活跃会话列表（拉 8 条并过滤 cron 定时会话，避免挤占漫游槽位） */
+    int st = hermes_http_request("/api/sessions?limit=8", HTTP_METHOD_GET, nullptr, resp, 24576);
     if (st == 200) {
         cJSON *root = cJSON_Parse(resp);
         const cJSON *data = root ? cJSON_GetObjectItemCaseSensitive(root, "data") : nullptr;
         if (cJSON_IsArray(data)) {
             ht_lock();
+            const char *pinned_tablet = tablet_copy[0] ? tablet_copy : CONFIG_HERMES_TERMINAL_SESSION;
             int idx = 0;
             const cJSON *item = nullptr;
             cJSON_ArrayForEach(item, data) {
@@ -1611,10 +1705,13 @@ static void http_sync_task(void *arg)
                 const cJSON *src = cJSON_GetObjectItemCaseSensitive(item, "source");
                 const cJSON *mc = cJSON_GetObjectItemCaseSensitive(item, "message_count");
                 if (!cJSON_IsString(id) || !id->valuestring) continue;
-                snprintf(s_roam_list[idx].id, sizeof(s_roam_list[idx].id), "%s", id->valuestring);
                 const char *src_tag = (cJSON_IsString(src) && src->valuestring) ? src->valuestring : "local";
-                const char *prefix = (strcmp(src_tag, "telegram") == 0) ? "Telegram · " :
-                                     (strcmp(src_tag, "api_server") == 0) ? "平板 · " : "桌面 · ";
+                if (strcmp(src_tag, "cron") == 0) continue;
+                if (strcmp(id->valuestring, pinned_tablet) == 0) continue;
+                snprintf(s_roam_list[idx].id, sizeof(s_roam_list[idx].id), "%s", id->valuestring);
+                const char *prefix = (strcmp(src_tag, "api_server") == 0) ? "平板 · " :
+                                     (strcmp(src_tag, "web") == 0) ? "网页 · " :
+                                     (strcmp(src_tag, "discord") == 0) ? "Discord · " : "桌面 · ";
                 const char *t_str = (cJSON_IsString(title) && title->valuestring && *title->valuestring)
                                     ? title->valuestring : id->valuestring;
                 char title_safe[56];
@@ -1627,9 +1724,8 @@ static void http_sync_task(void *arg)
                          "%d 条消息 · ID: %s", count_val, id_safe);
                 idx++;
             }
-            /* 固定兜底项：平板独立会话 */
-            snprintf(s_roam_list[idx].id, sizeof(s_roam_list[idx].id), "%.79s",
-                     session_copy[0] ? session_copy : CONFIG_HERMES_TERMINAL_SESSION);
+            /* 固定兜底项：始终指向独立平板会话（切出桌面后也能一键切回） */
+            snprintf(s_roam_list[idx].id, sizeof(s_roam_list[idx].id), "%.79s", pinned_tablet);
             snprintf(s_roam_list[idx].title, sizeof(s_roam_list[idx].title), "平板 · 独立会话");
             snprintf(s_roam_list[idx].subtitle, sizeof(s_roam_list[idx].subtitle), "随身独立上下文 · 不干扰桌面长任务");
             s_roam_count = idx + 1;
@@ -1791,6 +1887,9 @@ public:
             lv_obj_add_flag(root_, LV_OBJ_FLAG_HIDDEN);
         }
         if (is_close) {
+            if (s_busy && s_active_run_id[0]) {
+                stopActiveRun();
+            }
             running_.store(false, std::memory_order_release);
             if (on_close_cb_) on_close_cb_();
         } else {
@@ -1891,7 +1990,7 @@ public:
             cmd_titles_[i] = nullptr;
             cmd_subs_[i] = nullptr;
         }
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < JOB_CARD_MAX; ++i) {
             job_rows_[i] = nullptr;
             job_names_[i] = nullptr;
             job_metas_[i] = nullptr;
@@ -1982,8 +2081,8 @@ private:
     struct IdxCtx  { HermesTerminal *self; int idx; };
     struct TextCtx { HermesTerminal *self; const char *text; };
     IdxCtx  rail_ctx_[3]     = {};
-    IdxCtx  job_read_ctx_[6] = {};
-    IdxCtx  job_run_ctx_[6]  = {};
+    IdxCtx  job_read_ctx_[JOB_CARD_MAX] = {};
+    IdxCtx  job_run_ctx_[JOB_CARD_MAX]  = {};
     IdxCtx  cmd_ctx_[CMD_CARD_MAX] = {};
     TextCtx gate_ctx_[4]     = {};
     IdxCtx  roam_ctx_[4]     = {};
@@ -2009,16 +2108,16 @@ private:
     void fetchCardsIfStale();
 
     /* 自动（Cron 交付箱） */
-    lv_obj_t *job_rows_[6]     = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
-    lv_obj_t *job_names_[6]    = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
-    lv_obj_t *job_metas_[6]    = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
-    lv_obj_t *job_dots_[6]     = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    lv_obj_t *job_rows_[JOB_CARD_MAX]  = {};
+    lv_obj_t *job_names_[JOB_CARD_MAX] = {};
+    lv_obj_t *job_metas_[JOB_CARD_MAX] = {};
+    lv_obj_t *job_dots_[JOB_CARD_MAX]  = {};
     lv_obj_t *read_modal_  = nullptr;
     lv_obj_t *read_title_  = nullptr;
     lv_obj_t *read_ta_     = nullptr;
     lv_obj_t *read_label_  = nullptr;
     void applyJobs();
-    void fetchJobsIfStale();
+    void fetchJobsIfStale(bool force = false);
     void openReadModal();
     void startJobRead(int idx);
     void startJobRun(int idx);
@@ -2179,29 +2278,47 @@ void HermesTerminal::applyCards()
     }
 }
 
-void HermesTerminal::fetchJobsIfStale()
+void HermesTerminal::fetchJobsIfStale(bool force)
 {
-    if (s_jobs_busy) return;
     int64_t now = esp_timer_get_time() / 1000;
-    if (s_jobs_fetch_ms != 0 && now - s_jobs_fetch_ms < 60000) return;
-    s_jobs_busy = true;
-    s_jobs_fetch_ms = now;
+    const int64_t min_gap = force ? 1000 : 60000;   /* 手动刷新 1s 去抖防连点，切舱自动刷新 60s 节流 */
+    ht_lock();
+    bool skip = (s_jobs_busy || (s_jobs_fetch_ms != 0 && now - s_jobs_fetch_ms < min_gap));
+    if (!skip) {
+        s_jobs_busy = true;
+        s_jobs_fetch_ms = now;
+    }
+    ht_unlock();
+    if (skip) return;
+    if (force) {
+        s_jobs_manual_refresh.store(true);
+        if (!s_busy && s_voice_state == VOICE_IDLE && status_label_) {
+            lv_label_set_text(status_label_, "刷新任务中…");
+        }
+        if (tool_label_) lv_label_set_text(tool_label_, "正在刷新自动任务列表…");
+    }
     if (spawn_psram_task(http_briefs_task, "hermes_briefs", 12288, nullptr, 4) != pdPASS) {
+        s_jobs_manual_refresh.store(false);
+        ht_lock();
         s_jobs_busy = false;
+        ht_unlock();
+        if (force && !s_busy && s_voice_state == VOICE_IDLE && status_label_) {
+            lv_label_set_text(status_label_, "刷新任务创建失败");
+        }
     }
 }
 
 void HermesTerminal::applyJobs()
 {
-    JobItem local_jobs[6];
+    JobItem local_jobs[JOB_CARD_MAX];
     int n = 0;
     ht_lock();
     n = s_jobs_count;
-    if (n > 6) n = 6;
+    if (n > JOB_CARD_MAX) n = JOB_CARD_MAX;
     for (int i = 0; i < n; ++i) local_jobs[i] = s_jobs[i];
     ht_unlock();
 
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < JOB_CARD_MAX; i++) {
         if (!job_rows_[i]) continue;
         if (i >= n) {
             lv_obj_add_flag(job_rows_[i], LV_OBJ_FLAG_HIDDEN);
@@ -2209,14 +2326,16 @@ void HermesTerminal::applyJobs()
         }
         lv_obj_remove_flag(job_rows_[i], LV_OBJ_FLAG_HIDDEN);
         lv_label_set_text(job_names_[i], local_jobs[i].name);
+        bool is_err = (strcmp(local_jobs[i].status, "error") == 0 ||
+                       strcmp(local_jobs[i].status, "failed") == 0);
         char meta[96];
         if (local_jobs[i].last_run[0] && strlen(local_jobs[i].last_run) >= 16)
-            snprintf(meta, sizeof(meta), "%.11s", local_jobs[i].last_run + 5);   /* MM-DD HH:MM */
+            snprintf(meta, sizeof(meta), is_err ? "%.11s 异常" : "%.11s", local_jobs[i].last_run + 5);
         else
-            snprintf(meta, sizeof(meta), "%.30s", local_jobs[i].schedule);
+            snprintf(meta, sizeof(meta), is_err ? "%.22s 异常" : "%.30s", local_jobs[i].schedule);
         lv_label_set_text(job_metas_[i], meta);
-        /* 状态灯语义：有产出=绿，无产出=灰（点行读全文） */
-        lv_color_t dc = local_jobs[i].has_output ? COL_EMERALD : COL_TEXT_MUTED;
+        /* 状态灯语义：最近执行失败=珊瑚红，有产出=翠绿，无产出=灰（点行读全文） */
+        lv_color_t dc = is_err ? COL_CORAL : (local_jobs[i].has_output ? COL_EMERALD : COL_TEXT_MUTED);
         lv_obj_set_style_bg_color(job_dots_[i], dc, 0);
     }
 }
@@ -2228,9 +2347,15 @@ void HermesTerminal::startJobRead(int idx)
     ht_unlock();
     if (s_read_busy || idx < 0 || idx >= jcnt) return;
     s_read_busy = true;
+    if (!s_busy && s_voice_state == VOICE_IDLE && status_label_) {
+        lv_label_set_text(status_label_, "拉取产出全文…");
+    }
     if (tool_label_) lv_label_set_text(tool_label_, "拉取产出全文…");
     if (spawn_psram_task(http_read_task, "hermes_read", 16384, (void *)(intptr_t)idx, 4) != pdPASS) {
         s_read_busy = false;
+        if (!s_busy && s_voice_state == VOICE_IDLE && status_label_) {
+            lv_label_set_text(status_label_, "拉取任务创建失败");
+        }
     }
 }
 
@@ -2241,8 +2366,15 @@ void HermesTerminal::startJobRun(int idx)
     ht_unlock();
     if (s_run_busy || idx < 0 || idx >= jcnt) return;
     s_run_busy = true;
+    if (!s_busy && s_voice_state == VOICE_IDLE && status_label_) {
+        lv_label_set_text(status_label_, "正在触发任务…");
+    }
+    if (tool_label_) lv_label_set_text(tool_label_, "正在触发自动任务…");
     if (spawn_psram_task(http_run_task, "hermes_run", 12288, (void *)(intptr_t)idx, 4) != pdPASS) {
         s_run_busy = false;
+        if (!s_busy && s_voice_state == VOICE_IDLE && status_label_) {
+            lv_label_set_text(status_label_, "触发任务创建失败");
+        }
         if (tool_label_) lv_label_set_text(tool_label_, "触发任务创建失败");
     }
 }
@@ -2264,6 +2396,9 @@ void HermesTerminal::openReadModal()
     lv_obj_scroll_to_y(read_ta_, 0, LV_ANIM_OFF);
     lv_obj_remove_flag(read_modal_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(read_modal_);
+    if (!s_busy && s_voice_state == VOICE_IDLE && status_label_) {
+        lv_label_set_text(status_label_, "产出全文 · 本地直读");
+    }
     if (tool_label_) lv_label_set_text(tool_label_, "产出全文 · 本地直读（未触发 agent）");
 }
 
@@ -2400,7 +2535,7 @@ void HermesTerminal::updatePttVisual(int mode)
     lv_color_t bd = COL_WHITE;
     lv_opa_t bd_opa = 245;
     lv_color_t fg = COL_TEXT_PRI;
-    const char *lbl_txt = "按住说话";
+    const char *lbl_txt = "点击说话";
 
     if (mode == 1) {
         bg = COL_SLATE_MID;
@@ -2408,7 +2543,7 @@ void HermesTerminal::updatePttVisual(int mode)
         bd = COL_WHITE;
         bd_opa = 90;
         fg = COL_WHITE;
-        lbl_txt = "正在收音…";
+        lbl_txt = "收音 · 点击发送";
     } else if (mode == 2) {
         bg = COL_ROSE_BG;
         bg_opa = 220;
@@ -2740,8 +2875,9 @@ bool HermesTerminal::run(void)
     /* 初始化默认漫游列表（随后由 http_sync_task 动态替换为最近会话） */
     ht_lock();
     if (s_roam_count == 0) {
-        snprintf(s_roam_list[0].id, sizeof(s_roam_list[0].id), "%.79s",
-                 s_active_session[0] ? s_active_session : CONFIG_HERMES_TERMINAL_SESSION);
+        const char *init_sid = s_tablet_session[0] ? s_tablet_session :
+                               (s_active_session[0] ? s_active_session : CONFIG_HERMES_TERMINAL_SESSION);
+        snprintf(s_roam_list[0].id, sizeof(s_roam_list[0].id), "%.79s", init_sid);
         snprintf(s_roam_list[0].title, sizeof(s_roam_list[0].title), "平板 · 独立会话");
         snprintf(s_roam_list[0].subtitle, sizeof(s_roam_list[0].subtitle), "随身独立上下文 · 默认会话");
         s_roam_count = 1;
@@ -3093,10 +3229,24 @@ bool HermesTerminal::run(void)
     lv_obj_set_style_text_color(jh_l, COL_TEXT_PRI, 0);
     lv_obj_align(jh_l, LV_ALIGN_LEFT_MID, 4, 0);
     lv_obj_t *jh_r = lv_label_create(jobs_hdr);
-    lv_label_set_text(jh_r, "点击整行读全文 · 右侧即时运行");
+    lv_label_set_text(jh_r, "点行读全文 · 右侧运行");
     lv_obj_set_style_text_font(jh_r, f20, 0);
     lv_obj_set_style_text_color(jh_r, COL_TEXT_MUTED, 0);
-    lv_obj_align(jh_r, LV_ALIGN_RIGHT_MID, -4, 0);
+    lv_obj_align(jh_r, LV_ALIGN_RIGHT_MID, -104, 0);
+
+    lv_obj_t *jobs_ref = make_glass(jobs_hdr, COL_WHITE, 215, COL_WHITE, 240, 10, 1);
+    lv_obj_set_size(jobs_ref, 88, 36);
+    lv_obj_align(jobs_ref, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_add_flag(jobs_ref, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *jobs_ref_l = lv_label_create(jobs_ref);
+    lv_label_set_text(jobs_ref_l, "刷新");
+    lv_obj_set_style_text_font(jobs_ref_l, f20, 0);
+    lv_obj_set_style_text_color(jobs_ref_l, COL_TEXT_PRI, 0);
+    lv_obj_center(jobs_ref_l);
+    lv_obj_add_event_cb(jobs_ref, [](lv_event_t *e) {
+        auto *self = static_cast<HermesTerminal *>(lv_event_get_user_data(e));
+        self->fetchJobsIfStale(true);
+    }, LV_EVENT_CLICKED, this);
 
     lv_obj_t *jobs_list = lv_obj_create(panes_[2]);
     lv_obj_remove_style_all(jobs_list);
@@ -3109,7 +3259,7 @@ bool HermesTerminal::run(void)
     lv_obj_set_style_bg_opa(jobs_list, LV_OPA_70, LV_PART_SCROLLBAR);
     lv_obj_set_style_radius(jobs_list, LV_RADIUS_CIRCLE, LV_PART_SCROLLBAR);
 
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < JOB_CARD_MAX; ++i) {
         lv_obj_t *row = make_glass(jobs_list, COL_WHITE, 21, COL_WHITE, 36, 16, 1);
         lv_obj_set_size(row, 884, 80);
         lv_obj_set_pos(row, 0, i * 90);
@@ -3233,7 +3383,7 @@ bool HermesTerminal::run(void)
     lv_obj_remove_style_all(ptt_wave_wrap_);
     lv_obj_set_size(ptt_wave_wrap_, 86, 40);
     lv_obj_align(ptt_wave_wrap_, LV_ALIGN_CENTER, 0, -14);
-    lv_obj_clear_flag(ptt_wave_wrap_, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(ptt_wave_wrap_, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
     lv_obj_set_flex_flow(ptt_wave_wrap_, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(ptt_wave_wrap_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(ptt_wave_wrap_, 7, 0);
@@ -3260,7 +3410,7 @@ bool HermesTerminal::run(void)
     lv_obj_add_flag(ptt_done_ico_, LV_OBJ_FLAG_HIDDEN);
 
     ptt_lbl_ = lv_label_create(ptt_btn_);
-    lv_label_set_text(ptt_lbl_, "按住说话");
+    lv_label_set_text(ptt_lbl_, "点击说话");
     lv_obj_set_style_text_font(ptt_lbl_, f20, 0);
     lv_obj_set_style_text_color(ptt_lbl_, COL_TEXT_PRI, 0);
     lv_obj_align(ptt_lbl_, LV_ALIGN_BOTTOM_MID, 0, -14);
@@ -3440,7 +3590,7 @@ bool HermesTerminal::run(void)
     func_modal_ = make_glass(scr, lv_color_hex(0x040907), 165, COL_WHITE, LV_OPA_TRANSP, 0, 0);
     lv_obj_set_size(func_modal_, 1280, 720);
     lv_obj_set_pos(func_modal_, 0, 0);
-    lv_obj_add_flag(func_modal_, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(func_modal_, (lv_obj_flag_t)(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN));
     lv_obj_add_event_cb(func_modal_, [](lv_event_t *e) {
         if (lv_event_get_target(e) == lv_event_get_current_target(e)) {
             static_cast<HermesTerminal *>(lv_event_get_user_data(e))->closeFuncModal();
@@ -3627,6 +3777,18 @@ bool HermesTerminal::run(void)
         if (s_jobs_ready) {
             s_jobs_ready = false;
             self->applyJobs();
+            if (s_jobs_manual_refresh.exchange(false)) {
+                int jn = 0;
+                ht_lock();
+                jn = s_jobs_count;
+                ht_unlock();
+                char msg[64];
+                snprintf(msg, sizeof(msg), "自动任务已刷新 · %d 项", jn);
+                if (!s_busy && s_voice_state == VOICE_IDLE && self->status_label_) {
+                    lv_label_set_text(self->status_label_, msg);
+                }
+                if (self->tool_label_) lv_label_set_text(self->tool_label_, msg);
+            }
         }
 
         if (s_toast_ready) {
@@ -3635,6 +3797,9 @@ bool HermesTerminal::run(void)
             ht_lock();
             utf8_copy_safe(toast_copy, sizeof(toast_copy), s_toast);
             ht_unlock();
+            if (!s_busy && s_voice_state == VOICE_IDLE && self->status_label_) {
+                lv_label_set_text(self->status_label_, toast_copy);
+            }
             if (self->tool_label_) lv_label_set_text(self->tool_label_, toast_copy);
         }
 
@@ -3848,12 +4013,13 @@ void flush_pending_nvs()
 {
     if (!s_nvs_save_pending) return;
     s_nvs_save_pending = false;
-    char key_copy[96], sess_copy[96];
+    char key_copy[96], sess_copy[96], tablet_copy[96];
     ht_lock();
     snprintf(key_copy, sizeof(key_copy), "%s", s_api_key);
     snprintf(sess_copy, sizeof(sess_copy), "%s", s_active_session);
+    snprintf(tablet_copy, sizeof(tablet_copy), "%s", s_tablet_session);
     ht_unlock();
-    save_hermes_nvs_config(key_copy, sess_copy);
+    save_hermes_nvs_config(key_copy, sess_copy, tablet_copy);
 }
 
 void set_on_close_callback(std::function<void()> cb)
